@@ -2085,6 +2085,28 @@ class ResponseTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
+     * Asserts that the EncryptedAssertion of the Response is decrypted, but not the EncryptedID in its
+     * Subject, because of an encryption algorithm not allowed by the settings. The EncryptedID is only
+     * decrypted after the signatures are validated, so getNameId reports it
+     *
+     * @param Response $response
+     * @param string   $expectedMessage
+     * @param string   $setting         The setting that allows the algorithm
+     */
+    private function assertRejectedEncryptedIdAlgorithm(Response $response, $expectedMessage, $setting)
+    {
+        $this->assertTrue($response->encrypted);
+        try {
+            $response->getNameId();
+            $this->fail('Exception was not raised');
+        } catch (ValidationError $e) {
+            $this->assertSame(ValidationError::ENCRYPTION_ALGORITHM_NOT_ALLOWED, $e->getCode());
+            $this->assertStringContainsString($expectedMessage, $e->getMessage());
+            $this->assertStringContainsString("Enable the $setting security setting", $e->getMessage());
+        }
+    }
+
+    /**
      * CBC data encryption is accepted by default and rejected when allowCBCEncryption is false
      *
      * @covers OneLogin\Saml2\Response::getNameId
@@ -2211,10 +2233,10 @@ class ResponseTest extends \PHPUnit\Framework\TestCase
             $this->assertSame('subject-nameid', $response->getNameId(), $dataAlgorithm . ' ' . $keyAlgorithm);
 
             if ($keyAlgorithm === XMLSecurityKey::RSA_1_5) {
-                $this->assertRejectedEncryptionAlgorithm(new Response($this->_settings, $xml), 'RSA-1.5 key transport is disabled', 'allowRSA15KeyTransport');
+                $this->assertRejectedEncryptedIdAlgorithm(new Response($this->_settings, $xml), 'RSA-1.5 key transport is disabled', 'allowRSA15KeyTransport');
             }
             if ($dataAlgorithm === XMLSecurityKey::AES128_CBC) {
-                $this->assertRejectedEncryptionAlgorithm(new Response($withoutCBC, $xml), 'Data encryption algorithm is not allowed', 'allowCBCEncryption');
+                $this->assertRejectedEncryptedIdAlgorithm(new Response($withoutCBC, $xml), 'Data encryption algorithm is not allowed', 'allowCBCEncryption');
             }
         }
     }
@@ -2296,13 +2318,18 @@ class ResponseTest extends \PHPUnit\Framework\TestCase
         $response = new Response($this->_legacySettings, $rsa15Xml);
         $this->assertEquals('ONELOGIN_9c86c4542ab9d6fce07f2f7fd335287b9b3cdf69', $response->getNameId());
 
-        $this->assertRejectedEncryptionAlgorithm(new Response($this->_settings, $rsa15Xml), 'RSA-1.5 key transport is disabled', 'allowRSA15KeyTransport');
+        $this->assertRejectedEncryptedIdAlgorithm(new Response($this->_settings, $rsa15Xml), 'RSA-1.5 key transport is disabled', 'allowRSA15KeyTransport');
 
-        // Decrypted while constructing the Response, before any signature validation; reported by isValid
+        // Not decrypted while constructing the Response, before the signature validation, but by getNameId
         $response = new Response($this->_settings, $this->buildResponseWithEncryptedAssertion($this->buildEncryptedNameId(XMLSecurityKey::RSA_OAEP_MGF1P, random_bytes(32))));
-        $this->assertFalse($response->encrypted);
-        $this->assertFalse($response->isValid());
-        $this->assertEquals('Failure decrypting Data', $response->getError());
+        $this->assertTrue($response->encrypted);
+        try {
+            $response->getNameId();
+            $this->fail('Exception was not raised');
+        } catch (ValidationError $e) {
+            $this->assertSame(ValidationError::DECRYPTION_FAILED, $e->getCode());
+            $this->assertEquals('Failure decrypting Data', $e->getMessage());
+        }
     }
 
     /**
