@@ -271,13 +271,15 @@ class MetadataTest extends \PHPUnit\Framework\TestCase
             $this->assertTrue(in_array($e->getMessage(), $expectedErrors));
         }
 
-        libxml_use_internal_errors(true);
+        $useInternalErrors = libxml_use_internal_errors(true);
         $unparsedMetadata = file_get_contents(TEST_ROOT . '/data/metadata/unparsed_metadata.xml');
         try {
             $metadataWithDescriptors = Metadata::addX509KeyDescriptors($unparsedMetadata, $cert);
             $this->fail('Exception was not raised');
         } catch (Exception $e) {
             $this->assertStringContainsString('Error parsing metadata', $e->getMessage());
+        } finally {
+            libxml_use_internal_errors($useInternalErrors);
         }
     }
 

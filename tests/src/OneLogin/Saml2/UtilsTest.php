@@ -31,12 +31,8 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
         $dom = new DOMDocument();
 
         $metadataUnloaded = '<xml><EntityDescriptor>';
-        try {
-            $res1 = Utils::loadXML($dom, $metadataUnloaded);
-            $this->assertFalse($res1);
-        } catch (\Exception $e) {
-            $this->assertEquals('DOMDocument::loadXML(): Premature end of data in tag EntityDescriptor line 1 in Entity, line: 1', $e->getMessage());
-        }
+        $res1 = Utils::loadXML($dom, $metadataUnloaded);
+        $this->assertFalse($res1);
 
         $metadataInvalid = file_get_contents(TEST_ROOT .'/data/metadata/noentity_metadata_settings1.xml');
         $res2 = Utils::loadXML($dom, $metadataInvalid);
@@ -45,6 +41,35 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
         $metadataOk = file_get_contents(TEST_ROOT .'/data/metadata/metadata_settings1.xml');
         $res3 = Utils::loadXML($dom, $metadataOk);
         $this->assertTrue($res3 instanceof DOMDocument);
+    }
+
+    /**
+     * loadXML and validateXML report malformed XML by their return value, without a PHP warning,
+     * and leave the libxml error handling of the application as it was
+     *
+     * @covers OneLogin\Saml2\Utils::loadXML
+     * @covers OneLogin\Saml2\Utils::validateXML
+     */
+    public function testLoadXMLAndValidateXMLKeepTheLibxmlErrorHandling()
+    {
+        $previous = libxml_use_internal_errors();
+        try {
+            foreach (array(false, true) as $internalErrors) {
+                libxml_use_internal_errors($internalErrors);
+
+                $this->assertFalse(Utils::loadXML(new DOMDocument(), '<xml><EntityDescriptor>'));
+                $this->assertSame($internalErrors, libxml_use_internal_errors());
+
+                $this->assertSame('unloaded_xml', Utils::validateXML('<xml><EntityDescriptor>', 'saml-schema-metadata-2.0.xsd'));
+                $this->assertSame($internalErrors, libxml_use_internal_errors());
+
+                $metadata = file_get_contents(TEST_ROOT . '/data/metadata/noentity_metadata_settings1.xml');
+                $this->assertSame('invalid_xml', Utils::validateXML($metadata, 'saml-schema-metadata-2.0.xsd'));
+                $this->assertSame($internalErrors, libxml_use_internal_errors());
+            }
+        } finally {
+            libxml_use_internal_errors($previous);
+        }
     }
 
     /**
@@ -1708,6 +1733,10 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
             error_reporting($prev);
 
             $this->assertTrue(Utils::isSessionStarted());
+
+            // Leave no session behind for the next tests
+            session_destroy();
+            $this->assertFalse(Utils::isSessionStarted());
         }
     }
 
