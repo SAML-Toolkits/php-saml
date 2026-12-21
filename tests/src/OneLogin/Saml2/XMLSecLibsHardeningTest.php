@@ -231,7 +231,9 @@ class XMLSecLibsHardeningTest extends \PHPUnit\Framework\TestCase
     /**
      * xmlseclibs 3.x uses the first element when SignedInfo children are
      * duplicated and falls back to inclusive c14n with an unknown
-     * CanonicalizationMethod (rejected in xmlseclibs 4.0.0).
+     * CanonicalizationMethod (rejected in xmlseclibs 4.0.0). Since xmlseclibs
+     * 3.1.6, locateKey() finds no key when SignedInfo has several
+     * SignatureMethod elements, as when it has none.
      *
      * @covers OneLogin\Saml2\Utils::validateSign
      * @covers OneLogin\Saml2\Utils::validateSignatureStructure
@@ -258,7 +260,7 @@ class XMLSecLibsHardeningTest extends \PHPUnit\Framework\TestCase
         );
         $this->assertSignatureRejected(
             str_replace($signatureMethod, $signatureMethod.'<ds:SignatureMethod Algorithm="'.XMLSecurityKey::HMAC_SHA1.'"/>', $signed),
-            'Unsupported signing algorithm.'
+            'We have no idea about the key'
         );
         $this->assertSignatureRejected(
             str_replace($canonicalizationMethod, '<ds:CanonicalizationMethod Algorithm="http://www.w3.org/2006/12/xml-c14n11"/>', $signed),
