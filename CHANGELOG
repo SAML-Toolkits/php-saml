@@ -1,6 +1,10 @@
 CHANGELOG
 =========
 
+v3.11.2
+* Update xmlseclibs version requirement to 3.2.0. xmlseclibs 3.1.6 fixes GHSA-7h47-29x2-r2gc, GHSA-m5mw-mr39-66vp, GHSA-w5f2-cpgp-pg76 and GHSA-7hf8-fh6v-wmm6, and xmlseclibs 3.2.0 fixes GHSA-9wcx-p7hr-f935. GHSA-39hg-wfcm-v4wv and GHSA-7mf5-fjj8-mvjc are only fixed in xmlseclibs 4.x; the toolkit keeps mitigating them as it does since 3.9.0
+* A Signature whose SignedInfo has several SignatureMethod elements is now rejected by xmlseclibs with "We have no idea about the key" (it was "Unsupported signing algorithm.")
+
 v3.11.1
 * Fix [#674](https://github.com/SAML-Toolkits/php-saml/issues/674) Escape the values written in the XML of the `AuthnRequest`, `LogoutRequest`, `LogoutResponse` and the SP metadata. A value with a `&`, like an IdP URL with several query parameters, produced an XML that was not well formed:
   * `AuthnRequest`: Destination (`idp.singleSignOnService.url`), ProviderName (displayname of the organization), `sp.NameIDFormat`, the `security.requestedAuthnContext` values, `security.requestedAuthnContextComparison` and the NameID of the Subject (`nameIdValueReq`)

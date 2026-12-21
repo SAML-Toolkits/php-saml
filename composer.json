@@ -16,7 +16,7 @@
     },
     "require": {
         "php": ">=7.2",
-        "robrichards/xmlseclibs": "^3.1.5"
+        "robrichards/xmlseclibs": "^3.2.0"
     },
     "require-dev": {
         "phpunit/phpunit": "^8.5.52 || ^9.6.33",
@@ -28,5 +28,12 @@
         "ext-openssl": "Install openssl lib in order to handle with x509 certs (require to support sign and encryption)",
         "ext-curl": "Install curl lib to be able to use the IdPMetadataParser for parsing remote XMLs",
         "ext-gettext": "Install gettext and php5-gettext libs to handle translations"
+    },
+    "config": {
+        "policy": {
+            "advisories": {
+                "ignore-id": ["GHSA-39hg-wfcm-v4wv", "GHSA-7mf5-fjj8-mvjc"]
+            }
+        }
     }
 }

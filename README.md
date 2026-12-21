@@ -8,6 +8,8 @@ Add SAML support to your PHP 7.X software using this library.
 Warning
 -------
 
+Version 3.11.2 updates xmlseclibs to 3.2.0, which fixes the xmlseclibs advisories GHSA-7h47-29x2-r2gc, GHSA-m5mw-mr39-66vp, GHSA-w5f2-cpgp-pg76, GHSA-7hf8-fh6v-wmm6 and GHSA-9wcx-p7hr-f935
+
 Version 3.10.0 includes several security improvements.
 Update to this version if you keep using the 3.x branch.
 
