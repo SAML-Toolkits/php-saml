@@ -8,7 +8,7 @@ Add SAML support to your PHP 7.X software using this library.
 Warning
 -------
 
-Version 3.11.2 updates xmlseclibs to 3.2.0, which fixes the xmlseclibs advisories GHSA-7h47-29x2-r2gc, GHSA-m5mw-mr39-66vp, GHSA-w5f2-cpgp-pg76, GHSA-7hf8-fh6v-wmm6 and GHSA-9wcx-p7hr-f935
+Version 3.11.2 updates xmlseclibs to 3.2.0, which fixes the xmlseclibs advisories GHSA-7h47-29x2-r2gc, GHSA-m5mw-mr39-66vp, GHSA-w5f2-cpgp-pg76, GHSA-7hf8-fh6v-wmm6 and GHSA-9wcx-p7hr-f935. Composer blocks xmlseclibs 3.x by default because of two advisories that are only fixed in xmlseclibs 4.x: see [Option 3. Composer](#option-3-composer) to install it
 
 Version 3.10.0 includes several security improvements.
 Update to this version if you keep using the 3.x branch.
@@ -128,6 +128,20 @@ composer require onelogin/php-saml
 ```
 
 Remember to select the 3.X.X branch
+
+**Composer blocks xmlseclibs 3.x**: since Composer 2.9, `composer require` and `composer update` refuse by default to install a package version that is affected by a security advisory. Every xmlseclibs 3.x version is affected by GHSA-39hg-wfcm-v4wv and GHSA-7mf5-fjj8-mvjc, which are only fixed in xmlseclibs 4.x (PHP 8, use the 4.x branch of the toolkit). The toolkit mitigates both since version 3.9.0: it rejects XPath Transforms before xmlseclibs processes the Signature, and it reports every rsa-1_5 decryption failure with the same error (set the `allowRSA15KeyTransport` security setting to `false` to reject rsa-1_5 key transport if your IdP does not need it). To install the 3.x branch, ignore these two advisories in the `composer.json` of your project (Composer 2.10 and later):
+
+```json
+"config": {
+    "policy": {
+        "advisories": {
+            "ignore-id": ["GHSA-39hg-wfcm-v4wv", "GHSA-7mf5-fjj8-mvjc"]
+        }
+    }
+}
+```
+
+Composer 2.9 does not support `policy`: use `"audit": {"ignore": ["PKSA-qm13-mzrz-mrcy", "PKSA-b8d5-f8d4-sfzq"]}` inside `config` instead (the Packagist identifiers of the same two advisories; the first 2.9 releases do not recognize the GHSA identifiers). Ignore only these two advisories, do not disable the blocking of advisories.
 
 After installation has completed you will find at the `vendor/` folder a new folder named `onelogin` and inside the `php-saml`. Make sure you are including the autoloader provided by composer. It can be found at `vendor/autoload.php`.
 
