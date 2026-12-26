@@ -15,8 +15,8 @@
         "source": "https://github.com/onelogin/SAML-Toolkits/"
     },
     "require": {
-        "php": ">=8.0",
-        "robrichards/xmlseclibs": "^4.0"
+        "php": ">=8.3",
+        "robrichards/xmlseclibs": "^5.0.3"
     },
     "require-dev": {
         "phpunit/phpunit": ">9.6.32",
@@ -28,15 +28,13 @@
     },
     "config": {
         "platform": {
-            "php": "8.0.0"
+            "php": "8.3.0"
         },
         "optimize-autoloader": true,
         "sort-packages": true
     },
     "suggest": {
-        "ext-openssl": "Install openssl lib in order to handle with x509 certs (require to support sign and encryption)",
         "ext-curl": "Install curl lib to be able to use the IdPMetadataParser for parsing remote XMLs",
-        "ext-dom": "Install xml lib",
         "ext-zlib": "Install zlib"
     }
 }

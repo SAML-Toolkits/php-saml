@@ -1539,6 +1539,16 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(1, $signatureNodes5->length);
     }
 
+    private function assertNameIdEncryptionAlgorithms($nameIdEnc, $dataAlgorithm)
+    {
+        $dom = new DOMDocument();
+        $dom->loadXML('<root xmlns:saml="' . Constants::NS_SAML . '">' . $nameIdEnc . '</root>');
+        $encryptedData = '/root/saml:EncryptedID/xenc:EncryptedData';
+        $encryptedKey = $encryptedData . '/ds:KeyInfo/xenc:EncryptedKey';
+        $this->assertSame($dataAlgorithm, Utils::query($dom, $encryptedData . '/xenc:EncryptionMethod/@Algorithm')->item(0)->nodeValue);
+        $this->assertSame(XMLSecurityKey::RSA_OAEP_MGF1P, Utils::query($dom, $encryptedKey . '/xenc:EncryptionMethod/@Algorithm')->item(0)->nodeValue);
+    }
+
     /**
      * Tests the generateNameId method of the Utils
      * Adding a SPNameQualifier
@@ -1574,15 +1584,9 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
             $key
         );
 
-        $nameidExpectedEncId = '<saml:EncryptedID><xenc:EncryptedData xmlns:xenc="http://www.w3.org/2001/04/xmlenc#"';
-        $nameidExpectedEncData = '<xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/><dsig:KeyInfo xmlns:dsig="http://www.w3.org/2000/09/xmldsig#"><xenc:EncryptedKey><xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"/><xenc:CipherData><xenc:CipherValue>';
-
-        $this->assertStringContainsString($nameidExpectedEncId, $nameIdEnc);
-        $this->assertStringContainsString($nameidExpectedEncData, $nameIdEnc);
+        $this->assertNameIdEncryptionAlgorithms($nameIdEnc, XMLSecurityKey::AES128_CBC);
 
         // Check AES128_GCM support
-        $nameidExpectedEncData = '<xenc:EncryptionMethod Algorithm="http://www.w3.org/2009/xmlenc11#aes128-gcm"/><dsig:KeyInfo xmlns:dsig="http://www.w3.org/2000/09/xmldsig#"><xenc:EncryptedKey><xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"/><xenc:CipherData><xenc:CipherValue>';
-
         $nameIdEnc = Utils::generateNameId(
             $nameIdValue,
             $entityId,
@@ -1591,8 +1595,7 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
             null,
             XMLSecurityKey::AES128_GCM
         );
-        $this->assertStringContainsString($nameidExpectedEncId, $nameIdEnc);
-        $this->assertStringContainsString($nameidExpectedEncData, $nameIdEnc);
+        $this->assertNameIdEncryptionAlgorithms($nameIdEnc, XMLSecurityKey::AES128_GCM);
     }
 
     /**
@@ -1649,11 +1652,7 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
             $key
         );
 
-        $nameidExpectedEncId = '<saml:EncryptedID><xenc:EncryptedData xmlns:xenc="http://www.w3.org/2001/04/xmlenc#"';
-        $nameidExpectedEncData = '<xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/><dsig:KeyInfo xmlns:dsig="http://www.w3.org/2000/09/xmldsig#"><xenc:EncryptedKey><xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"/><xenc:CipherData><xenc:CipherValue>';
-
-        $this->assertStringContainsString($nameidExpectedEncId, $nameIdEnc);
-        $this->assertStringContainsString($nameidExpectedEncData, $nameIdEnc);
+        $this->assertNameIdEncryptionAlgorithms($nameIdEnc, XMLSecurityKey::AES128_CBC);
     }
 
     /**
@@ -1801,7 +1800,7 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
             Utils::decryptElement($encryptedNameIDNodes->item(0), $seckey);
             $this->fail('ValidationError was not raised');
         } catch (ValidationError $e) {
-            $this->assertStringContainsString('Algorithm mismatch between input key and key in message', $e->getMessage());
+            $this->assertSame(ValidationError::KEY_ALGORITHM_ERROR, $e->getCode());
         }
 
         $key2 = file_get_contents(TEST_ROOT . '/data/misc/sp2.key');
@@ -2114,6 +2113,20 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
         }
     }
 
+    public function testRejectsKeyTransportAsRedirectSignatureAlgorithm()
+    {
+        $idpData = array('x509cert' => file_get_contents(TEST_ROOT . '/data/customPath/certs/sp.crt'));
+        $getData = array(
+            'SAMLRequest' => 'request',
+            'SigAlg' => XMLSecurityKey::RSA_1_5,
+            'Signature' => base64_encode('invalid')
+        );
+
+        $this->expectException(ValidationError::class);
+        $this->expectExceptionCode(ValidationError::INVALID_SIGNATURE);
+        Utils::validateBinarySign('SAMLRequest', $getData, $idpData);
+    }
+
     /**
      * Tests the addSign method of the Utils
      *
@@ -2144,6 +2157,7 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
         $this->assertStringContainsString('<ds:SignatureValue>', $xmlAuthnSigned2);
         $this->assertStringContainsString('<ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha384"/>', $xmlAuthnSigned2);
         $this->assertStringContainsString('<ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"/>', $xmlAuthnSigned2);
+        $this->assertTrue(Utils::validateSign($xmlAuthnSigned2, $cert));
         $res2 = new DOMDocument();
         $res2->loadXML($xmlAuthnSigned2);
         $dsSignature2 = $res2->firstChild->firstChild->nextSibling->nextSibling;

@@ -1491,7 +1491,6 @@ class Utils
         return in_array(
             $algorithm,
             array(
-                XMLSecurityKey::RSA_1_5,
                 XMLSecurityKey::RSA_SHA1,
                 XMLSecurityKey::RSA_SHA256,
                 XMLSecurityKey::RSA_SHA384,
@@ -1592,6 +1591,9 @@ class Utils
         }
 
         $objXMLSecDSig = new XMLSecurityDSig();
+        // Keep verifying existing SAML messages signed with RSA-SHA1 or a SHA-1 digest.
+        $objXMLSecDSig->allowedSignatureAlgorithms[] = XMLSecurityKey::RSA_SHA1;
+        $objXMLSecDSig->allowedDigestAlgorithms[] = XMLSecurityDSig::SHA1;
         $objXMLSecDSig->idKeys = array('ID');
 
         if ($xpath) {
@@ -1777,8 +1779,11 @@ class Utils
     {
         $enc = new XMLSecEnc();
         $enc->allowRSA15KeyTransport = $allowRSA15KeyTransport;
-        if (!$allowCBCEncryption) {
-            $enc->allowedDataAlgorithms = XMLSecEnc::DEFAULT_DATA_ALGORITHMS;
+        if ($allowRSA15KeyTransport) {
+            $enc->allowedKeyAlgorithms[] = XMLSecurityKey::RSA_1_5;
+        }
+        if ($allowCBCEncryption) {
+            $enc->allowedDataAlgorithms = array_merge(XMLSecEnc::DEFAULT_DATA_ALGORITHMS, XMLSecEnc::LEGACY_DATA_ALGORITHMS);
         }
 
         return $enc;
@@ -1966,6 +1971,7 @@ class Utils
                     if (count($multiCerts) == 1) {
                         throw $ex;
                     }
+                    continue;
                 }
             }
 

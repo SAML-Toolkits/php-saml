@@ -2025,13 +2025,16 @@ class ResponseTest extends \PHPUnit\Framework\TestCase
         $this->assertTrue($response->isValid());
     }
 
-    public function testCanGetEncryptedNameIdInEncryptedAssertion()
+    public function testRejectsAssertionUsingPrivateKeyAsSymmetricKey()
     {
         $xml = file_get_contents(TEST_ROOT . '/data/responses/response_encrypted_nameid_encrypted_assertion.xml.base64');
         $response = new Response($this->_legacySettings, $xml);
-        $this->assertTrue($response->isValid());
-        $this->assertSame('user@example.com', $response->getNameId());
+        $this->assertFalse($response->isValid());
+        $this->assertSame(ValidationError::DECRYPTION_FAILED, $response->getErrorException()->getCode());
+    }
 
+    public function testCanGetEncryptedNameIdInEncryptedAssertion()
+    {
         $xml = file_get_contents(TEST_ROOT . '/data/responses/response_encrypted_nameid_encrypted_assertion2.xml.base64');
         $response = new Response($this->_legacySettings, $xml);
         $this->assertTrue($response->isValid());

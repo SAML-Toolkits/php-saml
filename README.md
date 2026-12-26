@@ -1,4 +1,4 @@
-# SAML PHP Toolkit Compatible with PHP 8.X
+# SAML PHP Toolkit Compatible with PHP 8.3+
 
 [![php-saml 4.x-dev package](https://github.com/SAML-Toolkits/php-saml/actions/workflows/php-package.yml/badge.svg?branch=4.x-dev)](https://github.com/SAML-Toolkits/php-saml/actions/workflows/php-package.yml) [![Coverage Status](https://coveralls.io/repos/github/SAML-Toolkits/php-saml/badge.svg?branch=4)](https://coveralls.io/github/SAML-Toolkits/php-saml?branch=4) ![Packagist Dependency Version (specify version)](https://img.shields.io/packagist/dependency-v/onelogin/php-saml/php?version=4.0.0) [![License](https://poser.pugx.org/onelogin/php-saml/license.png)](https://packagist.org/packages/onelogin/php-saml) ![Packagist Downloads](https://img.shields.io/packagist/dm/onelogin/php-saml) ![Packagist Downloads](https://img.shields.io/packagist/dt/onelogin/php-saml?label=Total%20downloads)
 
@@ -9,7 +9,6 @@ Warning
 -------
 
 Version 4.5.0 includes several security improvements.
-Update to this version if you keep using the 4.x branch.
 
 Version 4.4.0 updates xmlseclibs to 4.0.1 due several vulnerabilities discovered. xmlseclibs 4.X uses phpseclib.
 
@@ -17,7 +16,7 @@ Version 4.3.2 updates xmlseclibs to 3.1.5 due [CVE-2026-32313](https://github.co
 
 Version 4.3.1 updates xmlseclibs to 3.1.4 due [CVE-2025-66475](https://github.com/advisories/GHSA-c4cc-x928-vjw9)
 
-This version is compatible with PHP 8.X and does not include xmlseclibs (you will need to install it via composer, dependency described in composer.json)
+This branch requires PHP 8.3 or later and [xmlseclibs 5.0.3 or later in the 5.x series](https://github.com/robrichards/xmlseclibs/security/advisories/GHSA-c6f7-963g-57x7).
 
 Security Guidelines
 -------------------
@@ -82,7 +81,7 @@ Installation
 
 ### Dependencies ###
 
- * `php >= 5.4` and some core extensions like `php-xml`, `php-date`, `php-zlib`.
+ * `php >= 8.3` with DOM, libxml, date and zlib.
  * `openssl`. Install the openssl library. It handles x509 certificates.
  * `gettext`. Install that library and its php driver. It handles translations.
  * `curl`. Install that library and its php driver if you plan to use the IdP Metadata parser.
@@ -131,9 +130,7 @@ Your settings are at risk of being deleted when updating packages using `compose
 Compatibility
 -------------
 
-This 4.X.X supports PHP >=8.0 .
-
-It is not compatible with PHP 7.X or older
+This branch requires PHP 8.3 or later. For interoperability with older IdPs, the toolkit still accepts RSA-SHA1 signatures and SHA-1 digests. Use SHA-256 or stronger for new configurations.
 
 Namespaces
 ----------
@@ -566,14 +563,13 @@ $advancedSettings = array(
         'encryption_algorithm' => 'http://www.w3.org/2009/xmlenc11#aes128-gcm',
 
         // Allow RSA-1.5 key transport when decrypting encrypted assertions/NameIDs from
-        // legacy IdPs. xmlseclibs 4 denies RSA-1.5 by default (Bleichenbacher risk).
+        // legacy IdPs. xmlseclibs denies RSA-1.5 by default (Bleichenbacher risk).
         // Enable only for IdPs that still use RSA-1.5; prefer RSA-OAEP where possible.
         'allowRSA15KeyTransport' => false,
 
         // Allow CBC data encryption (aes*-cbc, tripledes-cbc) when decrypting encrypted
         // assertions/NameIDs. CBC is not authenticated and is exposed to padding oracle
-        // attacks. Set it to false to only accept AES-GCM if your IdP supports it
-        // (xmlseclibs 4 still accepts CBC by default).
+        // attacks. Set it to false to only accept AES-GCM if your IdP supports it.
         'allowCBCEncryption' => true,
 
         // ADFS URL-Encodes SAML data as lowercase, and the toolkit by default uses
@@ -667,8 +663,8 @@ require_once(TOOLKIT_PATH . '_toolkit_loader.php');
 After that line we will be able to use the classes (and their methods) of the
 toolkit (because the external and the Saml2 libraries files are loaded).
 
-That toolkit depends on [xmlseclibs](https://github.com/robrichards/xmlseclibs) 4.X.X branch,
-which depends on [phpseclib](https://github.com/phpseclib/phpseclib) 3.X.X. Installing
+The toolkit depends on [xmlseclibs](https://github.com/robrichards/xmlseclibs) ^5.0.3,
+which depends on [phpseclib](https://github.com/phpseclib/phpseclib) ^3.0.60. Installing
 via composer is recommended; otherwise you will need to get their code, place it on your
 project and register an autoloader for both libraries before including _toolkit_loader.php.
 
