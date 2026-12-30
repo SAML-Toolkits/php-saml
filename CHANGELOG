@@ -1,6 +1,25 @@
 CHANGELOG
 =========
 
+v4.7.0
+
+* [#687](https://github.com/SAML-Toolkits/php-saml/pull/687) Update xmlseclibs requirement to ^5.0.3. See [GHSA-c6f7-963g-57x7](https://github.com/robrichards/xmlseclibs/security/advisories/GHSA-c6f7-963g-57x7), which affects every xmlseclibs 4.X version (Composer 2.9 and later refuses to install them)
+* Require PHP >= 8.3 (xmlseclibs 5 requirement). xmlseclibs 5 also requires the openssl, dom and libxml extensions and phpseclib >= 3.0.60
+* xmlseclibs 5 only accepts by default SHA-2 signatures and digests, RSA-OAEP key transport and AES-GCM data encryption. The toolkit keeps accepting on the received messages what it accepted with xmlseclibs 4:
+  * Signatures with RSA-SHA1, RSA-SHA256, RSA-SHA384 or RSA-SHA512 and SHA-1, SHA-256, SHA-384, SHA-512 or RIPEMD-160 digests
+  * CBC data encryption unless `security.allowCBCEncryption` is false, and RSA-1.5 key transport only if `security.allowRSA15KeyTransport` is true. `Utils::createDecryptionContext` sets the lists of algorithms of xmlseclibs 5 from those 2 values
+  * A certificate that can not verify a signature (its key is not an RSA one, for example) is not a valid one, and the rest of the certificates of `idp.x509certMulti` are tried. xmlseclibs 5 throws an Exception in that case, where xmlseclibs 4 returned -1
+* Compatibility notes. Changes of xmlseclibs 5 that change what the toolkit does:
+  * The RSA-OAEP parameters (DigestMethod, MGF and OAEPparams) declared in the EncryptionMethod of an EncryptedKey are used, so keys encrypted with a digest that is not SHA-1 can be decrypted. When they are not declared, the ones that XML Encryption defines as default are used (SHA-1 digest, MGF1 with SHA-1), also for `http://www.w3.org/2009/xmlenc11#rsa-oaep`: xmlseclibs 4 used SHA-256 for that algorithm, so what a sender based on xmlseclibs 4.0.X encrypted with it, without declaring the parameters, can not be decrypted (`ValidationError::DECRYPTION_FAILED`). An EncryptionMethod with any other child element, or with a KeySize that is not the size of the key of the SP, is rejected
+  * The encrypted NameID that `Utils::generateNameId` generates declares its digest in the EncryptionMethod of the EncryptedKey (`<dsig:DigestMethod Algorithm="http://www.w3.org/2000/09/xmldsig#sha1"/>`). The algorithms are the same as before (RSA-OAEP-MGF1P)
+  * An EncryptedAssertion, or the EncryptedID inside it, whose EncryptedData has no EncryptedKey is rejected (`ValidationError::DECRYPTION_FAILED`)
+  * `http://www.w3.org/2001/04/xmlenc#rsa-1_5` is a key transport algorithm and xmlseclibs 5 does not accept it on signatures, so `Utils::isSupportedSigningAlgorithm` returns false for it and `Utils::castKey` throws. A Signature with that SignatureMethod is rejected with "Unsupported signing algorithm." and an HTTP-Redirect message with that SigAlg with "Invalid signAlg in the received Logout Request/Response" (such signatures were not valid before either).
+  * A processing instruction after the root element of a signed document is not part of the digest of the Reference to that root element, as in the other XML Signature implementations (xmlseclibs 4 included it). The Signature of such a document is now valid if it was created by one of those implementations, or by xmlseclibs 5, and it is not valid if it was created by xmlseclibs 4 or older. It works the same way when the toolkit signs. Documents with no processing instruction after the root element are not affected
+  * `Utils::validateSign` returns false for a Signature with an empty SignatureValue (it threw "Unable to locate SignatureValue")
+  * `Utils::decryptElement` only reads the EncryptionMethod of the element it receives, which must be the EncryptedData: for any other one (the EncryptedID, for example) it throws "Could not locate key algorithm in encrypted data." (`ValidationError::KEY_ALGORITHM_ERROR`, as before, but with other message)
+  * An EncryptedKey whose EncryptionMethod is not a key transport algorithm (a symmetric one, for example) is rejected with the Exception of xmlseclibs ("EncryptedKey algorithm is not a supported key transport algorithm") instead of with a `ValidationError`
+  * If the toolkit is used without composer, xmlseclibs 5 has 2 new files to load (`Internal/KeyIntegerSize.php` and `Internal/KeyTransportAlgorithms.php`, see `_toolkit_loader.php`)
+
 v4.6.0
 
 * Fix [#674](https://github.com/SAML-Toolkits/php-saml/issues/674) Escape the values written in the XML of the `AuthnRequest`, `LogoutRequest`, `LogoutResponse` and the SP metadata. A value with a `&`, like an IdP URL with several query parameters, produced an XML that was not well formed:

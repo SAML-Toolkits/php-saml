@@ -14,6 +14,8 @@ if (file_exists(__DIR__ . '/vendor/autoload.php')) {
 
 $xmlseclibsSrcDir = '';
 
+include_once $xmlseclibsSrcDir.'/Internal/KeyIntegerSize.php';
+include_once $xmlseclibsSrcDir.'/Internal/KeyTransportAlgorithms.php';
 include_once $xmlseclibsSrcDir.'/XMLSecEnc.php';
 include_once $xmlseclibsSrcDir.'/XMLSecurityDSig.php';
 include_once $xmlseclibsSrcDir.'/XMLSecurityKey.php';

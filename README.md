@@ -8,6 +8,8 @@ Add SAML support to your PHP software using this library.
 Warning
 -------
 
+Version 4.7.0 updates xmlseclibs to 5.0.3 due [GHSA-c6f7-963g-57x7](https://github.com/robrichards/xmlseclibs/security/advisories/GHSA-c6f7-963g-57x7), which is not fixed in xmlseclibs 4.X. xmlseclibs 5.X requires PHP >= 8.3. Review the compatibility notes of that version in the [CHANGELOG](CHANGELOG).
+
 Version 4.5.0 includes several security improvements.
 
 Version 4.4.0 updates xmlseclibs to 4.0.1 due several vulnerabilities discovered. xmlseclibs 4.X uses phpseclib.
@@ -131,6 +133,8 @@ Compatibility
 -------------
 
 This branch requires PHP 8.3 or later. For interoperability with older IdPs, the toolkit still accepts RSA-SHA1 signatures and SHA-1 digests. Use SHA-256 or stronger for new configurations.
+
+PHP 8.3 is required since the version 4.7.0. The versions from 4.4.0 to 4.6.0 support PHP >= 8.0.
 
 Namespaces
 ----------

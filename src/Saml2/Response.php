@@ -1371,7 +1371,15 @@ class Response
                 $inputKey = $objKeyInfo;
             } else {
                 // symmetric encryption key support
-                $objKeyInfo->loadKey($pem, false, false);
+                try {
+                    $objKeyInfo->loadKey($pem, false, false);
+                } catch (Exception $e) {
+                    // Reported with the same error as decryptAssertion
+                    throw new ValidationError(
+                        XMLSecurityKey::DECRYPTION_FAILURE,
+                        ValidationError::DECRYPTION_FAILED
+                    );
+                }
                 $inputKey = $objKey;
             }
         }
