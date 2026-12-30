@@ -1658,9 +1658,17 @@ class Utils
         }
 
         $valid = false;
+        $loadError = null;
         foreach ($multiCerts as $cert) {
             if (!empty($cert)) {
-                $objKey->loadKey($cert, false, true);
+                try {
+                    $objKey->loadKey($cert, false, true);
+                } catch (Exception $e) {
+                    // xmlseclibs can not load this certificate (it is not a certificate, or it is
+                    // over the size limits of xmlseclibs 5.0.3): the next ones are still tried
+                    $loadError = $loadError ?? $e;
+                    continue;
+                }
                 if (self::verifySignature($objXMLSecDSig, $objKey)) {
                     $valid = true;
                     break;
@@ -1680,6 +1688,9 @@ class Utils
                     }
                 }
             }
+        }
+        if (!$valid && $loadError !== null) {
+            throw $loadError;
         }
         return $valid;
     }
@@ -1979,9 +1990,17 @@ class Utils
         }
 
         $signatureValid = false;
+        $loadError = null;
         foreach ($multiCerts as $cert) {
             $objKey = new XMLSecurityKey(XMLSecurityKey::RSA_SHA1, array('type' => 'public'));
-            $objKey->loadKey($cert, false, true);
+            try {
+                $objKey->loadKey($cert, false, true);
+            } catch (Exception $e) {
+                // As in validateSign: a certificate that xmlseclibs can not load is not
+                // a reason to skip the certificates that follow it
+                $loadError = $loadError ?? $e;
+                continue;
+            }
 
             if ($signAlg !== XMLSecurityKey::RSA_SHA1) {
                 try {
@@ -2009,6 +2028,9 @@ class Utils
                 // returned -1: the signature is not valid for this certificate
                 continue;
             }
+        }
+        if (!$signatureValid && $loadError !== null) {
+            throw $loadError;
         }
         return $signatureValid;
     }

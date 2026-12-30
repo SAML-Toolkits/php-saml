@@ -2348,6 +2348,55 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
+     * A certificate of the IdP that xmlseclibs can not load does not stop the validation: the
+     * rest of the certificates are still tried, and the Exception of xmlseclibs is thrown only
+     * when none of them verifies the signature. xmlseclibs 5.0.3 does not load a certificate
+     * whose RSA key has more than 16384 bits
+     *
+     * @covers OneLogin\Saml2\Utils::validateBinarySign
+     */
+    public function testValidateBinarySignWithCertThatCanNotBeLoaded()
+    {
+        $cert = file_get_contents(TEST_ROOT . '/data/customPath/certs/sp.crt');
+        $otherCert = file_get_contents(TEST_ROOT . '/data/misc/rsa2.crt');
+        $bigCert = file_get_contents(TEST_ROOT . '/data/misc/rsa16392.crt');
+        $notACert = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+
+        $samlRequest = base64_encode(gzdeflate('<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="ONELOGIN_21584ccdfaca36a145ae990442dcd96bfe60151e" Version="2.0" IssueInstant="2014-03-31T18:23:24Z"/>'));
+
+        foreach (array(XMLSecurityKey::RSA_SHA1, XMLSecurityKey::RSA_SHA256) as $signAlg) {
+            $key = new XMLSecurityKey($signAlg, array('type' => 'private'));
+            $key->loadKey(file_get_contents(TEST_ROOT . '/data/customPath/certs/sp.key'));
+            $getData = array(
+                'SAMLRequest' => $samlRequest,
+                'SigAlg' => $signAlg,
+                'Signature' => base64_encode($key->signData('SAMLRequest='.urlencode($samlRequest).'&SigAlg='.urlencode($signAlg)))
+            );
+
+            foreach (array($bigCert, $notACert) as $badCert) {
+                $this->assertTrue(Utils::validateBinarySign('SAMLRequest', $getData, array('x509certMulti' => array('signing' => array($badCert, $cert)))));
+                $this->assertTrue(Utils::validateBinarySign('SAMLRequest', $getData, array('x509certMulti' => array('signing' => array($cert, $badCert)))));
+                $this->assertTrue(Utils::validateBinarySign('SAMLRequest', $getData, array('x509certMulti' => array('signing' => array($otherCert, $badCert, $cert)))));
+
+                $notValid = array(
+                    array('x509cert' => $badCert),
+                    array('x509certMulti' => array('signing' => array($badCert))),
+                    array('x509certMulti' => array('signing' => array($badCert, $otherCert))),
+                    array('x509certMulti' => array('signing' => array($otherCert, $badCert)))
+                );
+                foreach ($notValid as $idpData) {
+                    try {
+                        Utils::validateBinarySign('SAMLRequest', $getData, $idpData);
+                        $this->fail('Exception was not raised');
+                    } catch (Exception $e) {
+                        $this->assertEquals('Unable to extract certificate', $e->getMessage());
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * A SigAlg that is not a supported signature algorithm, with one and with several
      * certificates of the IdP
      *
@@ -2658,6 +2707,51 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
         $notBase64 = preg_replace('#<ds:SignatureValue>[^<]+</ds:SignatureValue>#', '<ds:SignatureValue>not base64!</ds:SignatureValue>', $xml, 1, $count);
         $this->assertSame(1, $count);
         $this->assertFalse(Utils::validateSign($notBase64, $cert));
+    }
+
+    /**
+     * A certificate of the IdP that xmlseclibs can not load does not stop the validation: the
+     * rest of the certificates are still tried, and the Exception of xmlseclibs is thrown only
+     * when none of them verifies the signature. xmlseclibs 5.0.3 does not load a certificate
+     * whose RSA key has more than 16384 bits
+     *
+     * @covers OneLogin\Saml2\Utils::validateSign
+     */
+    public function testValidateSignWithCertThatCanNotBeLoaded()
+    {
+        $settingsDir = TEST_ROOT .'/settings/';
+        include $settingsDir.'settings1.php';
+
+        $settings = new Settings($settingsInfo);
+        $idpData = $settings->getIdPData();
+        $cert = $idpData['x509cert'];
+        $otherCert = file_get_contents(TEST_ROOT . '/data/misc/rsa2.crt');
+        $bigCert = file_get_contents(TEST_ROOT . '/data/misc/rsa16392.crt');
+        $notACert = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+
+        $xml = base64_decode(file_get_contents(TEST_ROOT . '/data/responses/signed_message_response.xml.base64'));
+
+        foreach (array($bigCert, $notACert) as $badCert) {
+            $this->assertTrue(Utils::validateSign($xml, null, null, 'sha1', null, array($badCert, $cert)));
+            $this->assertTrue(Utils::validateSign($xml, null, null, 'sha1', null, array($cert, $badCert)));
+            $this->assertTrue(Utils::validateSign($xml, null, null, 'sha1', null, array($otherCert, $badCert, $cert)));
+
+            // None of the certificates of the IdP verifies the signature
+            $notValid = array(
+                array($badCert, null),
+                array(null, array($badCert)),
+                array(null, array($badCert, $otherCert)),
+                array(null, array($otherCert, $badCert))
+            );
+            foreach ($notValid as list($singleCert, $multiCerts)) {
+                try {
+                    Utils::validateSign($xml, $singleCert, null, 'sha1', null, $multiCerts);
+                    $this->fail('Exception was not raised');
+                } catch (Exception $e) {
+                    $this->assertEquals('Unable to extract certificate', $e->getMessage());
+                }
+            }
+        }
     }
 
     /**
