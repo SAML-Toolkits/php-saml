@@ -2025,13 +2025,38 @@ class ResponseTest extends \PHPUnit\Framework\TestCase
         $this->assertTrue($response->isValid());
     }
 
-    public function testCanGetEncryptedNameIdInEncryptedAssertion()
+    public function testRejectsAssertionUsingPrivateKeyAsSymmetricKey()
     {
         $xml = file_get_contents(TEST_ROOT . '/data/responses/response_encrypted_nameid_encrypted_assertion.xml.base64');
         $response = new Response($this->_legacySettings, $xml);
-        $this->assertTrue($response->isValid());
-        $this->assertSame('user@example.com', $response->getNameId());
+        $this->assertFalse($response->isValid());
+        $this->assertSame(ValidationError::DECRYPTION_FAILED, $response->getErrorException()->getCode());
+    }
 
+    /**
+     * The EncryptedID of an EncryptedAssertion needs an EncryptedKey too,
+     * and it is reported with the same error
+     *
+     * @covers OneLogin\Saml2\Response::decryptNameId
+     */
+    public function testRejectsEncryptedIdWithoutEncryptedKey()
+    {
+        $encryptedId = new DOMDocument();
+        $encryptedId->loadXML($this->buildEncryptedNameId());
+        $encryptedKey = $encryptedId->getElementsByTagNameNS(Constants::NS_XENC, 'EncryptedKey')->item(0);
+        $keyInfo = $encryptedKey->parentNode;
+        $keyInfo->parentNode->removeChild($keyInfo);
+
+        $response = new Response($this->_settings, $this->buildResponseWithEncryptedAssertion($encryptedId->saveXML($encryptedId->documentElement)));
+        $this->assertFalse($response->isValid());
+        $this->assertFalse($response->encrypted);
+        $this->assertInstanceOf(ValidationError::class, $response->getErrorException());
+        $this->assertSame(ValidationError::DECRYPTION_FAILED, $response->getErrorException()->getCode());
+        $this->assertSame('Failure decrypting Data', $response->getError());
+    }
+
+    public function testCanGetEncryptedNameIdInEncryptedAssertion()
+    {
         $xml = file_get_contents(TEST_ROOT . '/data/responses/response_encrypted_nameid_encrypted_assertion2.xml.base64');
         $response = new Response($this->_legacySettings, $xml);
         $this->assertTrue($response->isValid());

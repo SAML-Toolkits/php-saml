@@ -1508,6 +1508,26 @@ class AuthTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
+     * RSA-1.5 is a key transport algorithm: xmlseclibs 5 does not sign with it
+     *
+     * @covers OneLogin\Saml2\Auth::buildRequestSignature
+     * @covers OneLogin\Saml2\Auth::buildResponseSignature
+     */
+    public function testBuildMessageSignatureKeyTransportAlgorithm()
+    {
+        $message = file_get_contents(TEST_ROOT . '/data/logout_requests/logout_request_deflated.xml.base64');
+
+        foreach (array('buildRequestSignature', 'buildResponseSignature') as $method) {
+            try {
+                $this->_auth->$method($message, 'http://relaystate.com', XMLSecurityKey::RSA_1_5);
+                $this->fail('Exception was not raised: ' . $method);
+            } catch (Exception $e) {
+                $this->assertStringContainsString(XMLSecurityKey::RSA_1_5, $e->getMessage());
+            }
+        }
+    }
+
+    /**
      * Tests that we can get most recently constructed
      * SAML AuthNRequest
      *

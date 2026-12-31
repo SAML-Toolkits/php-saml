@@ -6,6 +6,7 @@ use OneLogin\Saml2\Constants;
 use OneLogin\Saml2\Settings;
 use OneLogin\Saml2\Utils;
 use OneLogin\Saml2\ValidationError;
+use RobRichards\XMLSecLibs\XMLSecEnc;
 use RobRichards\XMLSecLibs\XMLSecurityKey;
 use RobRichards\XMLSecLibs\XMLSecurityDSig;
 use DOMDocument;
@@ -1539,6 +1540,18 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(1, $signatureNodes5->length);
     }
 
+    private function assertNameIdEncryptionAlgorithms($nameIdEnc, $dataAlgorithm)
+    {
+        $dom = new DOMDocument();
+        $dom->loadXML('<root xmlns:saml="' . Constants::NS_SAML . '">' . $nameIdEnc . '</root>');
+        $encryptedData = '/root/saml:EncryptedID/xenc:EncryptedData';
+        $encryptedKey = $encryptedData . '/ds:KeyInfo/xenc:EncryptedKey';
+        $this->assertSame($dataAlgorithm, Utils::query($dom, $encryptedData . '/xenc:EncryptionMethod/@Algorithm')->item(0)->nodeValue);
+        $this->assertSame(XMLSecurityKey::RSA_OAEP_MGF1P, Utils::query($dom, $encryptedKey . '/xenc:EncryptionMethod/@Algorithm')->item(0)->nodeValue);
+        // xmlseclibs 5 declares the digest of RSA-OAEP in the EncryptionMethod of the EncryptedKey
+        $this->assertSame(XMLSecurityDSig::SHA1, Utils::query($dom, $encryptedKey . '/xenc:EncryptionMethod/ds:DigestMethod/@Algorithm')->item(0)->nodeValue);
+    }
+
     /**
      * Tests the generateNameId method of the Utils
      * Adding a SPNameQualifier
@@ -1574,15 +1587,9 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
             $key
         );
 
-        $nameidExpectedEncId = '<saml:EncryptedID><xenc:EncryptedData xmlns:xenc="http://www.w3.org/2001/04/xmlenc#"';
-        $nameidExpectedEncData = '<xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/><dsig:KeyInfo xmlns:dsig="http://www.w3.org/2000/09/xmldsig#"><xenc:EncryptedKey><xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"/><xenc:CipherData><xenc:CipherValue>';
-
-        $this->assertStringContainsString($nameidExpectedEncId, $nameIdEnc);
-        $this->assertStringContainsString($nameidExpectedEncData, $nameIdEnc);
+        $this->assertNameIdEncryptionAlgorithms($nameIdEnc, XMLSecurityKey::AES128_CBC);
 
         // Check AES128_GCM support
-        $nameidExpectedEncData = '<xenc:EncryptionMethod Algorithm="http://www.w3.org/2009/xmlenc11#aes128-gcm"/><dsig:KeyInfo xmlns:dsig="http://www.w3.org/2000/09/xmldsig#"><xenc:EncryptedKey><xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"/><xenc:CipherData><xenc:CipherValue>';
-
         $nameIdEnc = Utils::generateNameId(
             $nameIdValue,
             $entityId,
@@ -1591,8 +1598,7 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
             null,
             XMLSecurityKey::AES128_GCM
         );
-        $this->assertStringContainsString($nameidExpectedEncId, $nameIdEnc);
-        $this->assertStringContainsString($nameidExpectedEncData, $nameIdEnc);
+        $this->assertNameIdEncryptionAlgorithms($nameIdEnc, XMLSecurityKey::AES128_GCM);
     }
 
     /**
@@ -1649,11 +1655,7 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
             $key
         );
 
-        $nameidExpectedEncId = '<saml:EncryptedID><xenc:EncryptedData xmlns:xenc="http://www.w3.org/2001/04/xmlenc#"';
-        $nameidExpectedEncData = '<xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/><dsig:KeyInfo xmlns:dsig="http://www.w3.org/2000/09/xmldsig#"><xenc:EncryptedKey><xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"/><xenc:CipherData><xenc:CipherValue>';
-
-        $this->assertStringContainsString($nameidExpectedEncId, $nameIdEnc);
-        $this->assertStringContainsString($nameidExpectedEncData, $nameIdEnc);
+        $this->assertNameIdEncryptionAlgorithms($nameIdEnc, XMLSecurityKey::AES128_CBC);
     }
 
     /**
@@ -1797,11 +1799,13 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
 
         $this->assertEquals('saml:Assertion', $decryptedAssertion->tagName);
 
+        // The EncryptedID, not its EncryptedData: xmlseclibs 5 only reads the EncryptionMethod of the given node
         try {
             Utils::decryptElement($encryptedNameIDNodes->item(0), $seckey);
             $this->fail('ValidationError was not raised');
         } catch (ValidationError $e) {
-            $this->assertStringContainsString('Algorithm mismatch between input key and key in message', $e->getMessage());
+            $this->assertSame(ValidationError::KEY_ALGORITHM_ERROR, $e->getCode());
+            $this->assertStringContainsString('Could not locate key algorithm in encrypted data', $e->getMessage());
         }
 
         $key2 = file_get_contents(TEST_ROOT . '/data/misc/sp2.key');
@@ -2027,6 +2031,183 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
+     * The RSA-OAEP parameters declared in the EncryptionMethod of the EncryptedKey are used
+     * (xmlseclibs 4 ignored them), and the ones that XML Encryption defines as default
+     * (SHA-1 digest, MGF1 with SHA-1) when they are not declared
+     *
+     * @covers OneLogin\Saml2\Utils::decryptElement
+     */
+    public function testDecryptElementRSAOAEPParameters()
+    {
+        $seckey = new XMLSecurityKey(XMLSecurityKey::RSA_1_5, array('type' => 'private'));
+        $seckey->loadKey(file_get_contents(TEST_ROOT . '/data/customPath/certs/sp.key'));
+
+        $nameIdValue = 'ONELOGIN_9c86c4542ab9d6fce07f2f7fd335287b9b3cdf69';
+        $nameId = '<saml:NameID xmlns:saml="' . Constants::NS_SAML . '">' . $nameIdValue . '</saml:NameID>';
+        $mgf1sha1 = 'http://www.w3.org/2009/xmlenc11#mgf1sha1';
+        $mgf1sha256 = 'http://www.w3.org/2009/xmlenc11#mgf1sha256';
+
+        $declared = array(
+            'rsa-oaep-mgf1p, SHA-256 digest' => array(XMLSecurityKey::RSA_OAEP_MGF1P, array(XMLSecurityDSig::SHA256)),
+            'rsa-oaep, SHA-1 digest and MGF1 with SHA-1' => array(XMLSecurityKey::RSA_OAEP, array(XMLSecurityDSig::SHA1, $mgf1sha1)),
+            'rsa-oaep, SHA-256 digest and MGF1 with SHA-1' => array(XMLSecurityKey::RSA_OAEP, array(XMLSecurityDSig::SHA256, $mgf1sha1)),
+            'rsa-oaep, SHA-256 digest and MGF1 with SHA-256' => array(XMLSecurityKey::RSA_OAEP, array(XMLSecurityDSig::SHA256, $mgf1sha256)),
+        );
+        foreach ($declared as $name => list($keyTransport, $oaepParameters)) {
+            $encryptedData = $this->encryptForSP($nameId, $keyTransport, null, false, XMLSecurityKey::AES128_GCM, $oaepParameters);
+            $this->assertStringContainsString('Algorithm="' . $oaepParameters[0] . '"', $encryptedData, $name);
+
+            $dom = new DOMDocument();
+            $dom->loadXML($encryptedData);
+            $decrypted = Utils::decryptElement($dom->documentElement, $seckey);
+            $this->assertEquals($nameIdValue, $decrypted->nodeValue, $name);
+        }
+
+        $withoutParameters = function ($encryptedData) {
+            $dom = new DOMDocument();
+            $dom->loadXML($encryptedData);
+            $encryptedKey = $dom->getElementsByTagNameNS(Constants::NS_XENC, 'EncryptedKey')->item(0);
+            $encryptionMethod = $encryptedKey->getElementsByTagNameNS(Constants::NS_XENC, 'EncryptionMethod')->item(0);
+            while ($encryptionMethod->firstChild) {
+                $encryptionMethod->removeChild($encryptionMethod->firstChild);
+            }
+            return $dom;
+        };
+
+        // rsa-oaep with no parameters declared: the default ones
+        $dom = $withoutParameters($this->encryptForSP($nameId, XMLSecurityKey::RSA_OAEP, null, false, XMLSecurityKey::AES128_GCM, array(XMLSecurityDSig::SHA1, $mgf1sha1)));
+        $decrypted = Utils::decryptElement($dom->documentElement, $seckey);
+        $this->assertEquals($nameIdValue, $decrypted->nodeValue);
+
+        // xmlseclibs 4 encrypted rsa-oaep with SHA-256 and did not declare it: that key can not be decrypted
+        $dom = $withoutParameters($this->encryptForSP($nameId, XMLSecurityKey::RSA_OAEP, null, false, XMLSecurityKey::AES128_GCM, array(XMLSecurityDSig::SHA256, $mgf1sha256)));
+        try {
+            Utils::decryptElement($dom->documentElement, $seckey);
+            $this->fail('ValidationError was not raised');
+        } catch (ValidationError $e) {
+            $this->assertSame(ValidationError::DECRYPTION_FAILED, $e->getCode());
+        }
+
+        // Parameters that are not valid are rejected (xmlseclibs 4 did not read them)
+        $notValid = array(
+            'element that is not a parameter' => '<foo:Bar xmlns:foo="urn:example:foo"/>',
+            'second DigestMethod' => '<dsig:DigestMethod xmlns:dsig="' . Constants::NS_DS . '" Algorithm="' . XMLSecurityDSig::SHA1 . '"/>',
+            'digest that is not supported' => '<dsig:DigestMethod xmlns:dsig="' . Constants::NS_DS . '" Algorithm="http://www.w3.org/2001/04/xmldsig-more#md5"/>',
+            'OAEPparams that is not Base64' => '<xenc:OAEPparams xmlns:xenc="' . Constants::NS_XENC . '">!</xenc:OAEPparams>',
+            'KeySize that is not the one of the key of the SP' => '<xenc:KeySize xmlns:xenc="' . Constants::NS_XENC . '">2048</xenc:KeySize>',
+        );
+        foreach ($notValid as $name => $parameter) {
+            $dom = $withoutParameters($this->encryptForSP($nameId));
+            if ($name === 'second DigestMethod') {
+                $parameter .= $parameter;
+            }
+            $fragment = $dom->createDocumentFragment();
+            $fragment->appendXML($parameter);
+            $encryptedKey = $dom->getElementsByTagNameNS(Constants::NS_XENC, 'EncryptedKey')->item(0);
+            $encryptedKey->getElementsByTagNameNS(Constants::NS_XENC, 'EncryptionMethod')->item(0)->appendChild($fragment);
+
+            try {
+                Utils::decryptElement($dom->documentElement, $seckey);
+                $this->fail('Exception was not raised: ' . $name);
+            } catch (Exception $e) {
+                $this->assertNotSame('', $e->getMessage(), $name);
+            }
+        }
+    }
+
+    /**
+     * An EncryptedData that is encrypted directly with the RSA key of the SP using RSA-1.5 (it has
+     * no EncryptedKey) is not decrypted, also when the RSA-1.5 key transport is allowed. With RSA-OAEP
+     * it is decrypted, if the key that the method receives is a key of that algorithm
+     *
+     * @covers OneLogin\Saml2\Utils::decryptElement
+     */
+    public function testDecryptElementEncryptedDirectlyWithRSA()
+    {
+        $cert = file_get_contents(TEST_ROOT . '/data/customPath/certs/sp.crt');
+        $pem = file_get_contents(TEST_ROOT . '/data/customPath/certs/sp.key');
+
+        $encryptDirectly = function ($algorithm) use ($cert) {
+            $doc = new DOMDocument();
+            $doc->loadXML('<saml:NameID xmlns:saml="' . Constants::NS_SAML . '">a@b.com</saml:NameID>');
+            $enc = new XMLSecEnc();
+            // xmlseclibs 5 needs it to encrypt directly with RSA-1.5
+            $enc->allowRSA15KeyTransport = true;
+            $enc->setNode($doc->documentElement);
+            $enc->type = XMLSecEnc::Element;
+            $publicKey = new XMLSecurityKey($algorithm, array('type' => 'public'));
+            $publicKey->loadKey($cert, false, true);
+            $encryptedData = $enc->encryptNode($publicKey, false);
+            $this->assertSame(0, $encryptedData->getElementsByTagNameNS(Constants::NS_XENC, 'EncryptedKey')->length);
+            $this->assertSame($algorithm, $encryptedData->getElementsByTagNameNS(Constants::NS_XENC, 'EncryptionMethod')->item(0)->getAttribute('Algorithm'));
+
+            return $encryptedData;
+        };
+
+        $rsa15Key = new XMLSecurityKey(XMLSecurityKey::RSA_1_5, array('type' => 'private'));
+        $rsa15Key->loadKey($pem);
+
+        $encryptedData = $encryptDirectly(XMLSecurityKey::RSA_1_5);
+        try {
+            Utils::decryptElement($encryptedData, $rsa15Key);
+            $this->fail('ValidationError was not raised');
+        } catch (ValidationError $e) {
+            $this->assertSame(ValidationError::ENCRYPTION_ALGORITHM_NOT_ALLOWED, $e->getCode());
+        }
+        try {
+            Utils::decryptElement($encryptedData, $rsa15Key, true, true);
+            $this->fail('ValidationError was not raised');
+        } catch (ValidationError $e) {
+            $this->assertSame(ValidationError::DECRYPTION_FAILED, $e->getCode());
+        }
+
+        $encryptedData = $encryptDirectly(XMLSecurityKey::RSA_OAEP_MGF1P);
+        try {
+            Utils::decryptElement($encryptedData, $rsa15Key);
+            $this->fail('ValidationError was not raised');
+        } catch (ValidationError $e) {
+            $this->assertSame(ValidationError::KEY_ALGORITHM_ERROR, $e->getCode());
+        }
+        $oaepKey = new XMLSecurityKey(XMLSecurityKey::RSA_OAEP_MGF1P, array('type' => 'private'));
+        $oaepKey->loadKey($pem);
+        $this->assertEquals('a@b.com', Utils::decryptElement($encryptedData, $oaepKey)->nodeValue);
+    }
+
+    /**
+     * xmlseclibs 5 only accepts RSA-OAEP key transport and AES-GCM data encryption by default:
+     * the decryption context accepts what the allowRSA15KeyTransport and allowCBCEncryption
+     * settings allow
+     *
+     * @covers OneLogin\Saml2\Utils::createDecryptionContext
+     */
+    public function testCreateDecryptionContext()
+    {
+        $oaep = array(XMLSecurityKey::RSA_OAEP_MGF1P, XMLSecurityKey::RSA_OAEP);
+        $gcm = array(XMLSecurityKey::AES128_GCM, XMLSecurityKey::AES192_GCM, XMLSecurityKey::AES256_GCM);
+        $cbc = array(XMLSecurityKey::AES128_CBC, XMLSecurityKey::AES192_CBC, XMLSecurityKey::AES256_CBC, XMLSecurityKey::TRIPLEDES_CBC);
+
+        $enc = Utils::createDecryptionContext();
+        $this->assertFalse($enc->allowRSA15KeyTransport);
+        $this->assertEqualsCanonicalizing($oaep, $enc->allowedKeyAlgorithms);
+        $this->assertEqualsCanonicalizing(array_merge($gcm, $cbc), $enc->allowedDataAlgorithms);
+
+        $enc = Utils::createDecryptionContext(true, false);
+        $this->assertTrue($enc->allowRSA15KeyTransport);
+        $this->assertEqualsCanonicalizing(array_merge($oaep, array(XMLSecurityKey::RSA_1_5)), $enc->allowedKeyAlgorithms);
+        $this->assertEqualsCanonicalizing($gcm, $enc->allowedDataAlgorithms);
+
+        $enc = Utils::createDecryptionContext(false, false);
+        $this->assertFalse($enc->allowRSA15KeyTransport);
+        $this->assertEqualsCanonicalizing($oaep, $enc->allowedKeyAlgorithms);
+        $this->assertEqualsCanonicalizing($gcm, $enc->allowedDataAlgorithms);
+
+        $enc = Utils::createDecryptionContext(true, true);
+        $this->assertTrue($enc->allowRSA15KeyTransport);
+        $this->assertEqualsCanonicalizing(array_merge($oaep, array(XMLSecurityKey::RSA_1_5)), $enc->allowedKeyAlgorithms);
+        $this->assertEqualsCanonicalizing(array_merge($gcm, $cbc), $enc->allowedDataAlgorithms);
+    }
+
+    /**
      * An encrypted NameID generated by the toolkit can be decrypted with the default settings
      *
      * @covers OneLogin\Saml2\Utils::generateNameId
@@ -2114,6 +2295,164 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
         }
     }
 
+    public function testRejectsKeyTransportAsRedirectSignatureAlgorithm()
+    {
+        $idpData = array('x509cert' => file_get_contents(TEST_ROOT . '/data/customPath/certs/sp.crt'));
+        $getData = array(
+            'SAMLRequest' => 'request',
+            'SigAlg' => XMLSecurityKey::RSA_1_5,
+            'Signature' => base64_encode('invalid')
+        );
+
+        $this->expectException(ValidationError::class);
+        $this->expectExceptionCode(ValidationError::INVALID_SIGNATURE);
+        Utils::validateBinarySign('SAMLRequest', $getData, $idpData);
+    }
+
+    /**
+     * A certificate that can not verify the signature (its key is not an RSA one) is not a
+     * valid one, and the rest of the certificates are still tried. xmlseclibs 5 throws an
+     * Exception for such a key, where xmlseclibs 4 returned -1. For the certificate of
+     * another RSA key it returns 0
+     *
+     * @covers OneLogin\Saml2\Utils::validateBinarySign
+     */
+    public function testValidateBinarySignWithCertOfOtherKeyType()
+    {
+        $cert = file_get_contents(TEST_ROOT . '/data/customPath/certs/sp.crt');
+        $ecCert = file_get_contents(TEST_ROOT . '/data/misc/ec.crt');
+        $otherCert = file_get_contents(TEST_ROOT . '/data/misc/rsa2.crt');
+
+        $samlRequest = base64_encode(gzdeflate('<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="ONELOGIN_21584ccdfaca36a145ae990442dcd96bfe60151e" Version="2.0" IssueInstant="2014-03-31T18:23:24Z"/>'));
+
+        foreach (array(XMLSecurityKey::RSA_SHA1, XMLSecurityKey::RSA_SHA256) as $signAlg) {
+            $key = new XMLSecurityKey($signAlg, array('type' => 'private'));
+            $key->loadKey(file_get_contents(TEST_ROOT . '/data/customPath/certs/sp.key'));
+            $getData = array(
+                'SAMLRequest' => $samlRequest,
+                'SigAlg' => $signAlg,
+                'Signature' => base64_encode($key->signData('SAMLRequest='.urlencode($samlRequest).'&SigAlg='.urlencode($signAlg)))
+            );
+
+            $this->assertTrue(Utils::validateBinarySign('SAMLRequest', $getData, array('x509cert' => $cert)));
+            $this->assertFalse(Utils::validateBinarySign('SAMLRequest', $getData, array('x509cert' => $ecCert)));
+            $this->assertFalse(Utils::validateBinarySign('SAMLRequest', $getData, array('x509certMulti' => array('signing' => array($ecCert)))));
+            $this->assertTrue(Utils::validateBinarySign('SAMLRequest', $getData, array('x509certMulti' => array('signing' => array($ecCert, $cert)))));
+            $this->assertTrue(Utils::validateBinarySign('SAMLRequest', $getData, array('x509certMulti' => array('signing' => array($cert, $ecCert)))));
+
+            // The certificate of another RSA key: the signature does not match (no Exception)
+            $this->assertFalse(Utils::validateBinarySign('SAMLRequest', $getData, array('x509cert' => $otherCert)));
+            $this->assertFalse(Utils::validateBinarySign('SAMLRequest', $getData, array('x509certMulti' => array('signing' => array($otherCert, $ecCert)))));
+            $this->assertTrue(Utils::validateBinarySign('SAMLRequest', $getData, array('x509certMulti' => array('signing' => array($otherCert, $ecCert, $cert)))));
+        }
+    }
+
+    /**
+     * A certificate of the IdP that xmlseclibs can not load does not stop the validation: the
+     * rest of the certificates are still tried, and the Exception of xmlseclibs is thrown only
+     * when none of them verifies the signature. xmlseclibs 5.0.3 does not load a certificate
+     * whose RSA key has more than 16384 bits
+     *
+     * @covers OneLogin\Saml2\Utils::validateBinarySign
+     */
+    public function testValidateBinarySignWithCertThatCanNotBeLoaded()
+    {
+        $cert = file_get_contents(TEST_ROOT . '/data/customPath/certs/sp.crt');
+        $otherCert = file_get_contents(TEST_ROOT . '/data/misc/rsa2.crt');
+        $bigCert = file_get_contents(TEST_ROOT . '/data/misc/rsa16392.crt');
+        $notACert = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+
+        $samlRequest = base64_encode(gzdeflate('<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="ONELOGIN_21584ccdfaca36a145ae990442dcd96bfe60151e" Version="2.0" IssueInstant="2014-03-31T18:23:24Z"/>'));
+
+        foreach (array(XMLSecurityKey::RSA_SHA1, XMLSecurityKey::RSA_SHA256) as $signAlg) {
+            $key = new XMLSecurityKey($signAlg, array('type' => 'private'));
+            $key->loadKey(file_get_contents(TEST_ROOT . '/data/customPath/certs/sp.key'));
+            $getData = array(
+                'SAMLRequest' => $samlRequest,
+                'SigAlg' => $signAlg,
+                'Signature' => base64_encode($key->signData('SAMLRequest='.urlencode($samlRequest).'&SigAlg='.urlencode($signAlg)))
+            );
+
+            foreach (array($bigCert, $notACert) as $badCert) {
+                $this->assertTrue(Utils::validateBinarySign('SAMLRequest', $getData, array('x509certMulti' => array('signing' => array($badCert, $cert)))));
+                $this->assertTrue(Utils::validateBinarySign('SAMLRequest', $getData, array('x509certMulti' => array('signing' => array($cert, $badCert)))));
+                $this->assertTrue(Utils::validateBinarySign('SAMLRequest', $getData, array('x509certMulti' => array('signing' => array($otherCert, $badCert, $cert)))));
+
+                $notValid = array(
+                    array('x509cert' => $badCert),
+                    array('x509certMulti' => array('signing' => array($badCert))),
+                    array('x509certMulti' => array('signing' => array($badCert, $otherCert))),
+                    array('x509certMulti' => array('signing' => array($otherCert, $badCert)))
+                );
+                foreach ($notValid as $idpData) {
+                    try {
+                        Utils::validateBinarySign('SAMLRequest', $getData, $idpData);
+                        $this->fail('Exception was not raised');
+                    } catch (Exception $e) {
+                        $this->assertEquals('Unable to extract certificate', $e->getMessage());
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * A SigAlg that is not a supported signature algorithm, with one and with several
+     * certificates of the IdP
+     *
+     * @covers OneLogin\Saml2\Utils::validateBinarySign
+     */
+    public function testValidateBinarySignUnsupportedSigAlg()
+    {
+        $cert = file_get_contents(TEST_ROOT . '/data/customPath/certs/sp.crt');
+        $otherCert = file_get_contents(TEST_ROOT . '/data/misc/rsa2.crt');
+        $samlRequest = base64_encode(gzdeflate('<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="ONELOGIN_21584ccdfaca36a145ae990442dcd96bfe60151e" Version="2.0" IssueInstant="2014-03-31T18:23:24Z"/>'));
+
+        $key = new XMLSecurityKey(XMLSecurityKey::RSA_SHA1, array('type' => 'private'));
+        $key->loadKey(file_get_contents(TEST_ROOT . '/data/customPath/certs/sp.key'));
+
+        foreach (array(XMLSecurityKey::RSA_1_5, XMLSecurityKey::HMAC_SHA1, XMLSecurityKey::ECDSA_SHA256, 'urn:example:unknown') as $signAlg) {
+            $getData = array(
+                'SAMLRequest' => $samlRequest,
+                'SigAlg' => $signAlg,
+                'Signature' => base64_encode($key->signData('SAMLRequest='.urlencode($samlRequest).'&SigAlg='.urlencode($signAlg)))
+            );
+
+            try {
+                Utils::validateBinarySign('SAMLRequest', $getData, array('x509cert' => $cert));
+                $this->fail('ValidationError was not raised: ' . $signAlg);
+            } catch (ValidationError $e) {
+                $this->assertSame(ValidationError::INVALID_SIGNATURE, $e->getCode(), $signAlg);
+            }
+
+            $this->assertFalse(Utils::validateBinarySign('SAMLRequest', $getData, array('x509certMulti' => array('signing' => array($cert, $cert)))), $signAlg);
+            $this->assertFalse(Utils::validateBinarySign('SAMLRequest', $getData, array('x509certMulti' => array('signing' => array($otherCert, $cert)))), $signAlg);
+        }
+    }
+
+    /**
+     * RSA-1.5 and RSA-OAEP are key transport algorithms: xmlseclibs 5 does not sign with them
+     *
+     * @covers OneLogin\Saml2\Utils::addSign
+     */
+    public function testAddSignKeyTransportAlgorithm()
+    {
+        $settingsDir = TEST_ROOT .'/settings/';
+        include $settingsDir.'settings1.php';
+
+        $settings = new Settings($settingsInfo);
+        $xmlAuthn = base64_decode(file_get_contents(TEST_ROOT . '/data/requests/authn_request.xml.base64'));
+
+        foreach (array(XMLSecurityKey::RSA_1_5, XMLSecurityKey::RSA_OAEP_MGF1P, XMLSecurityKey::RSA_OAEP) as $algorithm) {
+            try {
+                Utils::addSign($xmlAuthn, $settings->getSPkey(), $settings->getSPcert(), $algorithm);
+                $this->fail('Exception was not raised: ' . $algorithm);
+            } catch (Exception $e) {
+                $this->assertStringContainsString($algorithm, $e->getMessage());
+            }
+        }
+    }
+
     /**
      * Tests the addSign method of the Utils
      *
@@ -2144,6 +2483,7 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
         $this->assertStringContainsString('<ds:SignatureValue>', $xmlAuthnSigned2);
         $this->assertStringContainsString('<ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha384"/>', $xmlAuthnSigned2);
         $this->assertStringContainsString('<ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"/>', $xmlAuthnSigned2);
+        $this->assertTrue(Utils::validateSign($xmlAuthnSigned2, $cert));
         $res2 = new DOMDocument();
         $res2->loadXML($xmlAuthnSigned2);
         $dsSignature2 = $res2->firstChild->firstChild->nextSibling->nextSibling;
@@ -2268,6 +2608,185 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
             $this->fail('Exception was not raised');
         } catch (Exception $e) {
             $this->assertStringContainsString('Reference URI identifies multiple nodes', $e->getMessage());
+        }
+    }
+
+    /**
+     * xmlseclibs 5 only accepts SHA-2 signatures and digests by default. The toolkit keeps
+     * accepting the algorithms that it signs with, SHA-1 and RIPEMD-160 included, and only those
+     *
+     * @covers OneLogin\Saml2\Utils::validateSign
+     * @covers OneLogin\Saml2\Utils::addSign
+     * @covers OneLogin\Saml2\Utils::isSupportedSigningAlgorithm
+     */
+    public function testValidateSignAlgorithms()
+    {
+        $settingsDir = TEST_ROOT .'/settings/';
+        include $settingsDir.'settings1.php';
+
+        $settings = new Settings($settingsInfo);
+        $key = $settings->getSPkey();
+        $cert = $settings->getSPcert();
+        $xml = base64_decode(file_get_contents(TEST_ROOT . '/data/requests/authn_request.xml.base64'));
+
+        $signAlgorithms = array(XMLSecurityKey::RSA_SHA1, XMLSecurityKey::RSA_SHA256, XMLSecurityKey::RSA_SHA384, XMLSecurityKey::RSA_SHA512);
+        $digestAlgorithms = array(XMLSecurityDSig::SHA1, XMLSecurityDSig::SHA256, XMLSecurityDSig::SHA384, XMLSecurityDSig::SHA512, XMLSecurityDSig::RIPEMD160);
+
+        foreach ($signAlgorithms as $signAlgorithm) {
+            $this->assertTrue(Utils::isSupportedSigningAlgorithm($signAlgorithm));
+            foreach ($digestAlgorithms as $digestAlgorithm) {
+                $signed = Utils::addSign($xml, $key, $cert, $signAlgorithm, $digestAlgorithm);
+                $this->assertStringContainsString('<ds:SignatureMethod Algorithm="' . $signAlgorithm . '"/>', $signed);
+                $this->assertStringContainsString('<ds:DigestMethod Algorithm="' . $digestAlgorithm . '"/>', $signed);
+                $this->assertTrue(Utils::validateSign($signed, $cert), "$signAlgorithm, $digestAlgorithm");
+
+                $modified = str_replace('AssertionConsumerServiceURL="http://example.com/acs"', 'AssertionConsumerServiceURL="http://evil.example.com/acs"', $signed, $count);
+                $this->assertSame(1, $count);
+                try {
+                    Utils::validateSign($modified, $cert);
+                    $this->fail('Exception was not raised');
+                } catch (Exception $e) {
+                    $this->assertEquals('Reference validation failed', $e->getMessage(), "$signAlgorithm, $digestAlgorithm");
+                }
+            }
+        }
+
+        // Any other algorithm is rejected before the signature is processed, also the ones that xmlseclibs supports
+        $signed = Utils::addSign($xml, $key, $cert);
+        $notSupported = array(XMLSecurityKey::RSA_1_5, XMLSecurityKey::RSA_SHA256_MGF1, XMLSecurityKey::ECDSA_SHA256, XMLSecurityKey::HMAC_SHA1);
+        foreach ($notSupported as $algorithm) {
+            $this->assertFalse(Utils::isSupportedSigningAlgorithm($algorithm));
+
+            $modified = str_replace('<ds:SignatureMethod Algorithm="' . XMLSecurityKey::RSA_SHA256 . '"/>', '<ds:SignatureMethod Algorithm="' . $algorithm . '"/>', $signed, $count);
+            $this->assertSame(1, $count);
+            try {
+                Utils::validateSign($modified, $cert);
+                $this->fail('Exception was not raised');
+            } catch (Exception $e) {
+                $this->assertEquals('Unsupported signing algorithm.', $e->getMessage(), $algorithm);
+            }
+        }
+    }
+
+    /**
+     * A certificate that can not verify the signature (its key is not an RSA one) is not a
+     * valid one, and the rest of the certificates are still tried. xmlseclibs 5 throws an
+     * Exception when a verification can not be completed, where xmlseclibs 4 returned -1.
+     * For the certificate of another RSA key it returns 0
+     *
+     * @covers OneLogin\Saml2\Utils::validateSign
+     */
+    public function testValidateSignWithCertOfOtherKeyType()
+    {
+        $settingsDir = TEST_ROOT .'/settings/';
+        include $settingsDir.'settings1.php';
+
+        $settings = new Settings($settingsInfo);
+        $idpData = $settings->getIdPData();
+        $cert = $idpData['x509cert'];
+        $ecCert = file_get_contents(TEST_ROOT . '/data/misc/ec.crt');
+
+        $xml = base64_decode(file_get_contents(TEST_ROOT . '/data/responses/signed_message_response.xml.base64'));
+        $this->assertTrue(Utils::validateSign($xml, $cert));
+        $this->assertFalse(Utils::validateSign($xml, $ecCert));
+        $this->assertFalse(Utils::validateSign($xml, null, null, 'sha1', null, array($ecCert)));
+        $this->assertTrue(Utils::validateSign($xml, null, null, 'sha1', null, array($ecCert, $cert)));
+        $this->assertTrue(Utils::validateSign($xml, null, null, 'sha1', null, array($cert, $ecCert)));
+
+        // The certificate of another RSA key: the signature does not match (no Exception)
+        $otherCert = file_get_contents(TEST_ROOT . '/data/misc/rsa2.crt');
+        $this->assertFalse(Utils::validateSign($xml, $otherCert));
+        $this->assertFalse(Utils::validateSign($xml, null, null, 'sha1', null, array($otherCert, $ecCert)));
+        $this->assertTrue(Utils::validateSign($xml, null, null, 'sha1', null, array($otherCert, $ecCert, $cert)));
+
+        // The fingerprint of the certificate of the KeyInfo matches, but its key can not verify the signature
+        $ecKeyInfo = '<ds:KeyInfo><ds:X509Data><ds:X509Certificate>' . Utils::formatCert($ecCert, false) . '</ds:X509Certificate></ds:X509Data></ds:KeyInfo>';
+        $this->assertFalse(Utils::validateSign($this->replaceKeyInfo($xml, $ecKeyInfo), null, Utils::calculateX509Fingerprint($ecCert)));
+
+        // A SignatureValue that is not Base64
+        $notBase64 = preg_replace('#<ds:SignatureValue>[^<]+</ds:SignatureValue>#', '<ds:SignatureValue>not base64!</ds:SignatureValue>', $xml, 1, $count);
+        $this->assertSame(1, $count);
+        $this->assertFalse(Utils::validateSign($notBase64, $cert));
+    }
+
+    /**
+     * A certificate of the IdP that xmlseclibs can not load does not stop the validation: the
+     * rest of the certificates are still tried, and the Exception of xmlseclibs is thrown only
+     * when none of them verifies the signature. xmlseclibs 5.0.3 does not load a certificate
+     * whose RSA key has more than 16384 bits
+     *
+     * @covers OneLogin\Saml2\Utils::validateSign
+     */
+    public function testValidateSignWithCertThatCanNotBeLoaded()
+    {
+        $settingsDir = TEST_ROOT .'/settings/';
+        include $settingsDir.'settings1.php';
+
+        $settings = new Settings($settingsInfo);
+        $idpData = $settings->getIdPData();
+        $cert = $idpData['x509cert'];
+        $otherCert = file_get_contents(TEST_ROOT . '/data/misc/rsa2.crt');
+        $bigCert = file_get_contents(TEST_ROOT . '/data/misc/rsa16392.crt');
+        $notACert = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+
+        $xml = base64_decode(file_get_contents(TEST_ROOT . '/data/responses/signed_message_response.xml.base64'));
+
+        foreach (array($bigCert, $notACert) as $badCert) {
+            $this->assertTrue(Utils::validateSign($xml, null, null, 'sha1', null, array($badCert, $cert)));
+            $this->assertTrue(Utils::validateSign($xml, null, null, 'sha1', null, array($cert, $badCert)));
+            $this->assertTrue(Utils::validateSign($xml, null, null, 'sha1', null, array($otherCert, $badCert, $cert)));
+
+            // None of the certificates of the IdP verifies the signature
+            $notValid = array(
+                array($badCert, null),
+                array(null, array($badCert)),
+                array(null, array($badCert, $otherCert)),
+                array(null, array($otherCert, $badCert))
+            );
+            foreach ($notValid as list($singleCert, $multiCerts)) {
+                try {
+                    Utils::validateSign($xml, $singleCert, null, 'sha1', null, $multiCerts);
+                    $this->fail('Exception was not raised');
+                } catch (Exception $e) {
+                    $this->assertEquals('Unable to extract certificate', $e->getMessage());
+                }
+            }
+        }
+    }
+
+    /**
+     * A processing instruction after the root element is not part of what the Signature of that
+     * element covers. xmlseclibs 4 and older included it in the digest, so the signatures that
+     * they created over such a document are not valid
+     *
+     * @covers OneLogin\Saml2\Utils::addSign
+     * @covers OneLogin\Saml2\Utils::validateSign
+     */
+    public function testValidateSignProcessingInstructionAfterRoot()
+    {
+        $settingsDir = TEST_ROOT .'/settings/';
+        include $settingsDir.'settings1.php';
+
+        $settings = new Settings($settingsInfo);
+        $cert = $settings->getSPcert();
+        $processingInstruction = '<?pi after?>';
+
+        $xml = rtrim(file_get_contents(TEST_ROOT . '/data/metadata/metadata_settings1.xml')) . $processingInstruction;
+        $signed = Utils::addSign($xml, $settings->getSPkey(), $cert);
+        $this->assertStringContainsString($processingInstruction, $signed);
+        $this->assertTrue(Utils::validateSign($signed, $cert));
+        $this->assertTrue(Utils::validateSign(str_replace($processingInstruction, '', $signed), $cert));
+
+        // The same document, signed with xmlseclibs 4.0.2
+        $signedByXmlseclibs4 = file_get_contents(TEST_ROOT . '/data/metadata/signed_metadata_xmlseclibs4_pi_after_root.xml');
+        $this->assertStringContainsString($processingInstruction, $signedByXmlseclibs4);
+        foreach (array($signedByXmlseclibs4, str_replace($processingInstruction, '', $signedByXmlseclibs4)) as $document) {
+            try {
+                Utils::validateSign($document, $cert);
+                $this->fail('Exception was not raised');
+            } catch (Exception $e) {
+                $this->assertEquals('Reference validation failed', $e->getMessage());
+            }
         }
     }
 

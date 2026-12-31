@@ -108,7 +108,6 @@ $advancedSettings = array(
 
         // Algorithm that the toolkit will use on signing process. Options:
         //    'http://www.w3.org/2000/09/xmldsig#rsa-sha1'
-        //    'http://www.w3.org/2000/09/xmldsig#dsa-sha1'
         //    'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256'
         //    'http://www.w3.org/2001/04/xmldsig-more#rsa-sha384'
         //    'http://www.w3.org/2001/04/xmldsig-more#rsa-sha512'
@@ -135,14 +134,13 @@ $advancedSettings = array(
         'encryption_algorithm' => 'http://www.w3.org/2009/xmlenc11#aes128-gcm',
 
         // Allow RSA-1.5 key transport when decrypting encrypted assertions/NameIDs from
-        // legacy IdPs. xmlseclibs 4 denies RSA-1.5 by default (Bleichenbacher risk).
+        // legacy IdPs. xmlseclibs denies RSA-1.5 by default (Bleichenbacher risk).
         // Enable only for IdPs that still use RSA-1.5; prefer RSA-OAEP where possible.
         'allowRSA15KeyTransport' => false,
 
         // Allow CBC data encryption (aes*-cbc, tripledes-cbc) when decrypting encrypted
         // assertions/NameIDs. CBC is not authenticated and is exposed to padding oracle
-        // attacks. Set it to false to only accept AES-GCM if your IdP supports it
-        // (xmlseclibs 4 still accepts CBC by default).
+        // attacks. Set it to false to only accept AES-GCM if your IdP supports it.
         'allowCBCEncryption' => true,
 
         // ADFS URL-Encodes SAML data as lowercase, and the toolkit by default uses

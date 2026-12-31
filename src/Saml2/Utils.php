@@ -1182,7 +1182,7 @@ class Utils
         $doc->appendChild($nameId);
 
         if (!empty($cert)) {
-            // RSA-1.5 key transport is rejected by default by xmlseclibs 4 receivers
+            // RSA-1.5 key transport is rejected by default by xmlseclibs 4 and 5 receivers
             $seckey = new XMLSecurityKey(XMLSecurityKey::RSA_OAEP_MGF1P, array('type' => 'public'));
             $seckey->loadKey($cert);
 
@@ -1402,7 +1402,7 @@ class Utils
                 if (strlen($key) != $keySize) {
                     // Deterministic substitute key, derived from the encrypted key and the
                     // SP private key, so a bad key transport is indistinguishable from a good one.
-                    // (xmlseclibs 4 keeps keys as PEM strings, not OpenSSL handles)
+                    // (xmlseclibs keeps keys as PEM strings, not OpenSSL handles)
                     $encryptedKey = $encKey->getCipherValue();
                     $key = hash_hmac('sha256', $encryptedKey, $symmetricKeyInfo->key, true);
 
@@ -1467,7 +1467,7 @@ class Utils
             throw new Exception('Unsupported signing algorithm.');
         }
 
-        // xmlseclibs 4 keeps the key material as a PEM string, so it can be reloaded as is
+        // xmlseclibs keeps the key material as a PEM string, so it can be reloaded as is
         if (!is_string($key->key) || $key->key === '') {
             throw new Exception('Unable to get key details from XMLSecurityKey.');
         }
@@ -1491,7 +1491,6 @@ class Utils
         return in_array(
             $algorithm,
             array(
-                XMLSecurityKey::RSA_1_5,
                 XMLSecurityKey::RSA_SHA1,
                 XMLSecurityKey::RSA_SHA256,
                 XMLSecurityKey::RSA_SHA384,
@@ -1592,6 +1591,10 @@ class Utils
         }
 
         $objXMLSecDSig = new XMLSecurityDSig();
+        // Keep verifying existing SAML messages signed with RSA-SHA1 or with a SHA-1 or RIPEMD-160 digest.
+        $objXMLSecDSig->allowedSignatureAlgorithms[] = XMLSecurityKey::RSA_SHA1;
+        $objXMLSecDSig->allowedDigestAlgorithms[] = XMLSecurityDSig::SHA1;
+        $objXMLSecDSig->allowedDigestAlgorithms[] = XMLSecurityDSig::RIPEMD160;
         $objXMLSecDSig->idKeys = array('ID');
 
         if ($xpath) {
@@ -1655,10 +1658,18 @@ class Utils
         }
 
         $valid = false;
+        $loadError = null;
         foreach ($multiCerts as $cert) {
             if (!empty($cert)) {
-                $objKey->loadKey($cert, false, true);
-                if ($objXMLSecDSig->verify($objKey) === 1) {
+                try {
+                    $objKey->loadKey($cert, false, true);
+                } catch (Exception $e) {
+                    // xmlseclibs can not load this certificate (it is not a certificate, or it is
+                    // over the size limits of xmlseclibs 5.0.3): the next ones are still tried
+                    $loadError = $loadError ?? $e;
+                    continue;
+                }
+                if (self::verifySignature($objXMLSecDSig, $objKey)) {
                     $valid = true;
                     break;
                 }
@@ -1670,7 +1681,7 @@ class Utils
                     $domCertFingerprint = empty($domCert) ? null : Utils::calculateX509Fingerprint($domCert, $fingerprintalg);
                     if ($domCertFingerprint !== null && Utils::formatFingerPrint($fingerprint) === $domCertFingerprint) {
                         $objKey->loadKey($domCert, false, true);
-                        if ($objXMLSecDSig->verify($objKey) === 1) {
+                        if (self::verifySignature($objXMLSecDSig, $objKey)) {
                             $valid = true;
                             break;
                         }
@@ -1678,7 +1689,32 @@ class Utils
                 }
             }
         }
+        if (!$valid && $loadError !== null) {
+            throw $loadError;
+        }
         return $valid;
+    }
+
+    /**
+     * Verifies the SignatureValue of the selected Signature with the key.
+     *
+     * xmlseclibs 5 throws an Exception when the verification can not be completed
+     * (a certificate that can not be used with the algorithm of the signature, a
+     * SignatureValue that is not valid Base64...), where xmlseclibs 4 returned -1:
+     * the signature is not valid for that key, and validateSign tries the next one.
+     *
+     * @param XMLSecurityDSig $objXMLSecDSig The signature, with its SignedInfo canonicalized
+     * @param XMLSecurityKey  $objKey        The key
+     *
+     * @return bool
+     */
+    private static function verifySignature(XMLSecurityDSig $objXMLSecDSig, XMLSecurityKey $objKey)
+    {
+        try {
+            return $objXMLSecDSig->verify($objKey) === 1;
+        } catch (Exception $e) {
+            return false;
+        }
     }
 
     /**
@@ -1777,8 +1813,11 @@ class Utils
     {
         $enc = new XMLSecEnc();
         $enc->allowRSA15KeyTransport = $allowRSA15KeyTransport;
-        if (!$allowCBCEncryption) {
-            $enc->allowedDataAlgorithms = XMLSecEnc::DEFAULT_DATA_ALGORITHMS;
+        if ($allowRSA15KeyTransport) {
+            $enc->allowedKeyAlgorithms[] = XMLSecurityKey::RSA_1_5;
+        }
+        if ($allowCBCEncryption) {
+            $enc->allowedDataAlgorithms = array_merge(XMLSecEnc::DEFAULT_DATA_ALGORITHMS, XMLSecEnc::LEGACY_DATA_ALGORITHMS);
         }
 
         return $enc;
@@ -1951,9 +1990,17 @@ class Utils
         }
 
         $signatureValid = false;
+        $loadError = null;
         foreach ($multiCerts as $cert) {
             $objKey = new XMLSecurityKey(XMLSecurityKey::RSA_SHA1, array('type' => 'public'));
-            $objKey->loadKey($cert, false, true);
+            try {
+                $objKey->loadKey($cert, false, true);
+            } catch (Exception $e) {
+                // As in validateSign: a certificate that xmlseclibs can not load is not
+                // a reason to skip the certificates that follow it
+                $loadError = $loadError ?? $e;
+                continue;
+            }
 
             if ($signAlg !== XMLSecurityKey::RSA_SHA1) {
                 try {
@@ -1966,13 +2013,24 @@ class Utils
                     if (count($multiCerts) == 1) {
                         throw $ex;
                     }
+                    continue;
                 }
             }
 
-            if ($objKey->verifySignature($signedQuery, base64_decode($getData['Signature'])) === 1) {
-                $signatureValid = true;
-                break;
+            try {
+                if ($objKey->verifySignature($signedQuery, base64_decode($getData['Signature'])) === 1) {
+                    $signatureValid = true;
+                    break;
+                }
+            } catch (Exception $e) {
+                // xmlseclibs 5 throws when the verification can not be completed (a certificate
+                // that can not be used with the SigAlg, for example), where xmlseclibs 4
+                // returned -1: the signature is not valid for this certificate
+                continue;
             }
+        }
+        if (!$signatureValid && $loadError !== null) {
+            throw $loadError;
         }
         return $signatureValid;
     }
