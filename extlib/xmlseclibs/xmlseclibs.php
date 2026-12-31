@@ -703,6 +703,11 @@ class XMLSecurityDSig {
         $this->xPathCtx = null;
     }
 
+    /*
+     * The queries of this class and of XMLSecEnc are evaluated with false as
+     * registerNodeNS: their prefixes are the ones registered in the DOMXPath
+     * object, also when the document declares them.
+     */
     private function getXPathObj() {
         if (empty($this->xPathCtx) && ! empty($this->sigNode)) {
             $xpath = new DOMXPath($this->sigNode->ownerDocument);
@@ -732,10 +737,10 @@ class XMLSecurityDSig {
             $xpath = new DOMXPath($doc);
             $xpath->registerNamespace('secdsig', XMLSecurityDSig::XMLDSIGNS);
             $query = ".//secdsig:Signature";
-            $nodeset = $xpath->query($query, $objDoc);
+            $nodeset = $xpath->query($query, $objDoc, false);
             $this->sigNode = $nodeset->item($pos);
             $query = "./secdsig:SignedInfo";
-            $nodeset = $xpath->query($query, $this->sigNode);
+            $nodeset = $xpath->query($query, $this->sigNode, false);
             if ($nodeset->length > 1) {
                 throw new Exception("Invalid structure - Too many SignedInfo elements found");
             }
@@ -767,10 +772,10 @@ class XMLSecurityDSig {
         }
         if ($xpath = $this->getXPathObj()) {
             $query = './'.$this->searchpfx.':SignedInfo';
-            $nodeset = $xpath->query($query, $this->sigNode);
+            $nodeset = $xpath->query($query, $this->sigNode, false);
             if ($sinfo = $nodeset->item(0)) {
                 $query = './'.$this->searchpfx.'CanonicalizationMethod';
-                $nodeset = $xpath->query($query, $sinfo);
+                $nodeset = $xpath->query($query, $sinfo, false);
                 if (! ($canonNode = $nodeset->item(0))) {
                     $canonNode = $this->createNewSignNode('CanonicalizationMethod');
                     $sinfo->insertBefore($canonNode, $sinfo->firstChild);
@@ -828,13 +833,13 @@ class XMLSecurityDSig {
         if ($doc) {
             $xpath = $this->getXPathObj();
             $query = "./secdsig:SignedInfo";
-            $nodeset = $xpath->query($query, $this->sigNode);
+            $nodeset = $xpath->query($query, $this->sigNode, false);
             if ($nodeset->length > 1) {
                 throw new Exception("Invalid structure - Too many SignedInfo elements found");
             }
             if ($signInfoNode = $nodeset->item(0)) {
                 $query = "./secdsig:CanonicalizationMethod";
-                $nodeset = $xpath->query($query, $signInfoNode);
+                $nodeset = $xpath->query($query, $signInfoNode, false);
                 $prefixList = null;
                 if ($canonNode = $nodeset->item(0)) {
                     $canonicalmethod = $canonNode->getAttribute('Algorithm');
@@ -889,10 +894,10 @@ class XMLSecurityDSig {
         $xpath = new DOMXPath($refNode->ownerDocument);
         $xpath->registerNamespace('secdsig', XMLSecurityDSig::XMLDSIGNS);
         $query = 'string(./secdsig:DigestMethod/@Algorithm)';
-        $digestAlgorithm = $xpath->evaluate($query, $refNode);
+        $digestAlgorithm = $xpath->evaluate($query, $refNode, false);
         $digValue = $this->calculateDigest($digestAlgorithm, $data, false);
         $query = 'string(./secdsig:DigestValue)';
-        $digestValue = $xpath->evaluate($query, $refNode);
+        $digestValue = $xpath->evaluate($query, $refNode, false);
         return XMLSecByteComparison::equals($digValue, base64_decode($digestValue));
     }
 
@@ -1076,22 +1081,42 @@ class XMLSecurityDSig {
         }
 
         $xpath = new DOMXPath($document);
+        $registered = array();
         if ($this->idNS && is_array($this->idNS)) {
             foreach ($this->idNS as $prefix => $namespace) {
                 $xpath->registerNamespace($prefix, $namespace);
+                $registered[$prefix] = true;
             }
         }
+        $root = $document->documentElement;
         $literal = XMLSecXPath::quoteValue($identifier);
         $predicate = '@Id='.$literal;
         if (is_array($this->idKeys)) {
             foreach ($this->idKeys as $name) {
                 $name = XMLSecXPath::filterAttrName($name);
-                if ($name !== '') {
-                    $predicate .= ' or @'.$name.'='.$literal;
+                if ($name === '') {
+                    continue;
                 }
+                /*
+                 * A prefix of idKeys is the one of idNS; without it, the one
+                 * that the document element binds. Other declarations of the
+                 * document are not used for the lookup.
+                 */
+                $colon = strpos($name, ':');
+                if ($colon !== false) {
+                    $prefix = substr($name, 0, $colon);
+                    if (!isset($registered[$prefix])) {
+                        $namespace = $root instanceof DOMElement ? $root->lookupNamespaceURI($prefix) : null;
+                        if (is_string($namespace) && $namespace !== '') {
+                            $xpath->registerNamespace($prefix, $namespace);
+                        }
+                        $registered[$prefix] = true;
+                    }
+                }
+                $predicate .= ' or @'.$name.'='.$literal;
             }
         }
-        $candidates = $xpath->query('//*['.$predicate.']');
+        $candidates = $xpath->query('//*['.$predicate.']', null, false);
         if ($candidates === false || $candidates->length !== 1) {
             return null;
         }
@@ -1202,7 +1227,7 @@ class XMLSecurityDSig {
 
         $xpath = $this->getXPathObj();
         $query = "./secdsig:SignedInfo[1]/secdsig:Reference";
-        $nodeset = $xpath->query($query, $this->sigNode);
+        $nodeset = $xpath->query($query, $this->sigNode, false);
         if ($nodeset->length == 0) {
             throw new Exception("Reference nodes not found");
         }
@@ -1224,7 +1249,7 @@ class XMLSecurityDSig {
             }
             $xpath = $this->getXPathObj();
             $query = "./secdsig:SignedInfo[1]/secdsig:Reference";
-            $nodeset = $xpath->query($query, $this->sigNode);
+            $nodeset = $xpath->query($query, $this->sigNode, false);
             if ($nodeset->length == 0) {
                 throw new Exception("Reference nodes not found");
             }
@@ -1327,7 +1352,7 @@ class XMLSecurityDSig {
     public function addReference($node, $algorithm, $arTransforms=null, $options=null) {
         if ($xpath = $this->getXPathObj()) {
             $query = "./secdsig:SignedInfo";
-            $nodeset = $xpath->query($query, $this->sigNode);
+            $nodeset = $xpath->query($query, $this->sigNode, false);
             if ($sInfo = $nodeset->item(0)) {
                 $this->addRefInternal($sInfo, $node, $algorithm, $arTransforms, $options);
             }
@@ -1337,7 +1362,7 @@ class XMLSecurityDSig {
     public function addReferenceList($arNodes, $algorithm, $arTransforms=null, $options=null) {
         if ($xpath = $this->getXPathObj()) {
             $query = "./secdsig:SignedInfo";
-            $nodeset = $xpath->query($query, $this->sigNode);
+            $nodeset = $xpath->query($query, $this->sigNode, false);
             if ($sInfo = $nodeset->item(0)) {
                 foreach ($arNodes AS $node) {
                     $this->addRefInternal($sInfo, $node, $algorithm, $arTransforms, $options);
@@ -1442,7 +1467,7 @@ class XMLSecurityDSig {
             throw new Exception('SignatureMethod does not match the verification key algorithm');
         }
         $query = "string(./secdsig:SignatureValue)";
-        $sigValue = $xpath->evaluate($query, $this->sigNode);
+        $sigValue = $xpath->evaluate($query, $this->sigNode, false);
         if (empty($sigValue)) {
             throw new Exception("Unable to locate SignatureValue");
         }
@@ -1462,10 +1487,10 @@ class XMLSecurityDSig {
         }
         if ($xpath = $this->getXPathObj()) {
             $query = "./secdsig:SignedInfo";
-            $nodeset = $xpath->query($query, $this->sigNode);
+            $nodeset = $xpath->query($query, $this->sigNode, false);
             if ($sInfo = $nodeset->item(0)) {
                 $query = "./secdsig:SignatureMethod";
-                $nodeset = $xpath->query($query, $sInfo);
+                $nodeset = $xpath->query($query, $sInfo, false);
                 $sMethod = $nodeset->item(0);
                 $sMethod->setAttribute('Algorithm', $objKey->type);
                 $data = $this->canonicalizeData($sInfo, $this->canonicalMethod);
@@ -1667,14 +1692,14 @@ class XMLSecurityDSig {
         }
 
         $query = "./secdsig:KeyInfo";
-        $nodeset = $xpath->query($query, $parentRef);
+        $nodeset = $xpath->query($query, $parentRef, false);
         $keyInfo = $nodeset->item(0);
         if (! $keyInfo) {
             $inserted = false;
             $keyInfo = $baseDoc->createElementNS(XMLSecurityDSig::XMLDSIGNS, 'ds:KeyInfo');
 
             $query = "./secdsig:Object";
-            $nodeset = $xpath->query($query, $parentRef);
+            $nodeset = $xpath->query($query, $parentRef, false);
             if ($sObject = $nodeset->item(0)) {
                 $sObject->parentNode->insertBefore($keyInfo, $sObject);
                 $inserted = true;
@@ -1852,7 +1877,7 @@ class XMLSecEnc {
         $xPath->registerNamespace('xmlencr', XMLSecEnc::XMLENCNS);
         /* Only handles embedded content right now and not a reference */
         $query = "./xmlencr:CipherData/xmlencr:CipherValue";
-        $nodeset = $xPath->query($query, $this->rawNode);
+        $nodeset = $xPath->query($query, $this->rawNode, false);
         $node = $nodeset->item(0);
 
         if (!$node) {
@@ -2027,7 +2052,7 @@ class XMLSecEnc {
             $xpath = new DOMXPath($doc);
             $xpath->registerNamespace('xmlsecenc', XMLSecEnc::XMLENCNS);
             $query = ".//xmlsecenc:EncryptionMethod";
-            $nodeset = $xpath->query($query, $node);
+            $nodeset = $xpath->query($query, $node, false);
             if ($encmeth = $nodeset->item(0)) {
                    $attrAlgorithm = $encmeth->getAttribute("Algorithm");
                 try {
@@ -2058,7 +2083,7 @@ class XMLSecEnc {
         $xpath->registerNamespace('xmlsecenc', XMLSecEnc::XMLENCNS);
         $xpath->registerNamespace('xmlsecdsig', XMLSecurityDSig::XMLDSIGNS);
         $query = "./xmlsecdsig:KeyInfo";
-        $nodeset = $xpath->query($query, $node);
+        $nodeset = $xpath->query($query, $node, false);
         $encmeth = $nodeset->item(0);
         if (!$encmeth) {
             /* No KeyInfo in EncryptedData / EncryptedKey. */
@@ -2124,6 +2149,9 @@ class XMLSecEnc {
 
                     return XMLSecurityKey::fromEncryptedKeyElement($keyElement, $depth + 1);
                 case 'EncryptedKey':
+                    if ($child->namespaceURI !== XMLSecEnc::XMLENCNS) {
+                        break;
+                    }
                     return XMLSecurityKey::fromEncryptedKeyElement($child, $depth + 1);
                 case 'X509Data':
                     if ($x509certNodes = $child->getElementsByTagName('X509Certificate')) {

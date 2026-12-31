@@ -1517,11 +1517,10 @@ class OneLogin_Saml2_Utils
         }
 
         $xpath = new DOMXPath($dom);
-        $xpath->registerNamespace('xenc', OneLogin_Saml2_Constants::NS_XENC);
-        $xpath->registerNamespace('ds', OneLogin_Saml2_Constants::NS_DS);
 
-        // xmlseclibs uses the first EncryptionMethod descendant, so that is the one checked
-        $encMethod = $xpath->query('.//xenc:EncryptionMethod', $encryptedData)->item(0);
+        // xmlseclibs uses the first EncryptionMethod descendant, so that is the one checked.
+        // The elements are looked up by their namespace, not by a prefix that the document declares
+        $encMethod = $encryptedData->getElementsByTagNameNS(OneLogin_Saml2_Constants::NS_XENC, 'EncryptionMethod')->item(0);
         if ($encMethod === null || !in_array($encMethod->getAttribute('Algorithm'), $dataAlgorithms, true)) {
             throw new OneLogin_Saml2_ValidationError(
                 'Unsupported or not allowed data encryption algorithm',
@@ -1529,8 +1528,8 @@ class OneLogin_Saml2_Utils
             );
         }
 
-        // RetrievalMethod is resolved document-wide, so check every EncryptedKey. xmlseclibs
-        // follows KeyInfo children named RetrievalMethod/EncryptedKey in any namespace
+        // RetrievalMethod is resolved document-wide, so check every EncryptedKey. The elements
+        // named RetrievalMethod/EncryptedKey are looked at in any namespace
         foreach ($xpath->query('//*[local-name()="EncryptedKey"]') as $encryptedKey) {
             if ($xpath->query('.//*[local-name()="RetrievalMethod" or local-name()="EncryptedKey"]', $encryptedKey)->length > 0) {
                 throw new OneLogin_Saml2_ValidationError(
@@ -1538,7 +1537,7 @@ class OneLogin_Saml2_Utils
                     OneLogin_Saml2_ValidationError::UNSUPPORTED_RETRIEVAL_METHOD
                 );
             }
-            $keyMethod = $xpath->query('.//xenc:EncryptionMethod', $encryptedKey)->item(0);
+            $keyMethod = $encryptedKey->getElementsByTagNameNS(OneLogin_Saml2_Constants::NS_XENC, 'EncryptionMethod')->item(0);
             if ($keyMethod === null || !in_array($keyMethod->getAttribute('Algorithm'), $keyAlgorithms, true)) {
                 if ($keyMethod !== null && $keyMethod->getAttribute('Algorithm') === XMLSecurityKey::RSA_1_5) {
                     throw new OneLogin_Saml2_ValidationError(
@@ -1573,52 +1572,64 @@ class OneLogin_Saml2_Utils
             throw new Exception('Detected use of DOCTYPE/ENTITY in XML, disabled to prevent XXE/XEE attacks');
         }
 
-        $xpath = new DOMXPath($dom);
-        $xpath->registerNamespace('ds', OneLogin_Saml2_Constants::NS_DS);
-
-        $signedInfo = $xpath->query('./ds:SignedInfo', $signatureNode);
-        if ($signedInfo->length != 1 || $xpath->query('./ds:SignatureValue', $signatureNode)->length != 1) {
+        // The elements are looked up by their namespace, not by a prefix that the
+        // document declares, and a Signature, a SignedInfo and a Reference only
+        // have XML Signature elements as children
+        if ($signatureNode->namespaceURI !== OneLogin_Saml2_Constants::NS_DS || $signatureNode->localName !== 'Signature') {
             throw new Exception('Invalid Signature structure');
         }
-        $signedInfo = $signedInfo->item(0);
+        $signatureChildren = self::getSignatureChildElements($signatureNode, 'Invalid Signature structure');
+        if (count($signatureChildren['SignedInfo']) != 1 || count($signatureChildren['SignatureValue']) != 1) {
+            throw new Exception('Invalid Signature structure');
+        }
+        $signedInfo = $signatureChildren['SignedInfo'][0];
 
         // Matched by local name, as xmlseclibs does
-        $keyReferences = $xpath->query('./ds:KeyInfo/*[local-name()="RetrievalMethod" or local-name()="EncryptedKey"]', $signatureNode);
-        if ($keyReferences->length > 0) {
-            throw new Exception('Unsupported KeyInfo in the Signature');
+        foreach ($signatureChildren['KeyInfo'] as $keyInfo) {
+            for ($child = $keyInfo->firstChild; $child !== null; $child = $child->nextSibling) {
+                if ($child->nodeType === XML_ELEMENT_NODE && in_array($child->localName, array('RetrievalMethod', 'EncryptedKey'), true)) {
+                    throw new Exception('Unsupported KeyInfo in the Signature');
+                }
+            }
         }
 
-        $canonicalizationMethod = $xpath->query('./ds:CanonicalizationMethod', $signedInfo);
-        if ($canonicalizationMethod->length != 1
-            || !in_array($canonicalizationMethod->item(0)->getAttribute('Algorithm'), self::$_allowedCanonicalizationMethods, true)
+        $signedInfoChildren = self::getSignatureChildElements($signedInfo, 'Invalid Signature structure');
+
+        $canonicalizationMethod = $signedInfoChildren['CanonicalizationMethod'];
+        if (count($canonicalizationMethod) != 1
+            || !in_array($canonicalizationMethod[0]->getAttribute('Algorithm'), self::$_allowedCanonicalizationMethods, true)
         ) {
             throw new Exception('Unsupported CanonicalizationMethod in the Signature');
         }
 
-        $signatureMethod = $xpath->query('./ds:SignatureMethod', $signedInfo);
-        if ($signatureMethod->length != 1
-            || !self::isSupportedSigningAlgorithm($signatureMethod->item(0)->getAttribute('Algorithm'))
+        $signatureMethod = $signedInfoChildren['SignatureMethod'];
+        if (count($signatureMethod) != 1
+            || !self::isSupportedSigningAlgorithm($signatureMethod[0]->getAttribute('Algorithm'))
         ) {
             throw new Exception('Unsupported signing algorithm.');
         }
 
-        $reference = $xpath->query('./ds:Reference', $signedInfo);
-        if ($reference->length != 1) {
+        if (count($signedInfoChildren['Reference']) != 1) {
             throw new Exception('Unexpected number of Reference nodes found for signature');
         }
-        $reference = $reference->item(0);
-        if ($xpath->query('./ds:DigestMethod', $reference)->length != 1
-            || $xpath->query('./ds:DigestValue', $reference)->length != 1
-            || $xpath->query('./ds:Transforms', $reference)->length > 1
+        $reference = $signedInfoChildren['Reference'][0];
+        $referenceChildren = self::getSignatureChildElements($reference, 'Invalid Reference structure in the Signature');
+        if (count($referenceChildren['DigestMethod']) != 1
+            || count($referenceChildren['DigestValue']) != 1
+            || count($referenceChildren['Transforms']) > 1
         ) {
             throw new Exception('Invalid Reference structure in the Signature');
         }
-        foreach ($xpath->query('./ds:Transforms/ds:Transform', $reference) as $transform) {
-            if (!in_array($transform->getAttribute('Algorithm'), self::$_allowedSignatureTransforms, true)) {
-                throw new Exception('Unsupported Transform in the Signature');
+        foreach ($referenceChildren['Transforms'] as $transforms) {
+            $transformsChildren = self::getSignatureChildElements($transforms, 'Invalid Reference structure in the Signature');
+            foreach ($transformsChildren['Transform'] as $transform) {
+                if (!in_array($transform->getAttribute('Algorithm'), self::$_allowedSignatureTransforms, true)) {
+                    throw new Exception('Unsupported Transform in the Signature');
+                }
             }
         }
 
+        $xpath = new DOMXPath($dom);
         $uri = $reference->getAttribute('URI');
         if ($uri !== '') {
             if (strlen($uri) < 2 || $uri[0] !== '#') {
@@ -1636,6 +1647,44 @@ class OneLogin_Saml2_Utils
                 throw new Exception('Reference URI must identify exactly one element');
             }
         }
+    }
+
+    /**
+     * Returns the child elements of an element of a ds:Signature, by name.
+     * All of them must belong to the XML Signature namespace: they are
+     * selected by its URI, whatever prefix they have.
+     *
+     * @param DOMElement $parent  ds:Signature, ds:SignedInfo, ds:Reference or ds:Transforms
+     * @param string     $message Message of the Exception thrown when a child element has another namespace
+     *
+     * @return array Local name => list of DOMElement (the names that a Signature uses are always set)
+     *
+     * @throws Exception
+     */
+    private static function getSignatureChildElements(DOMElement $parent, $message)
+    {
+        $children = array(
+            'SignedInfo' => array(),
+            'SignatureValue' => array(),
+            'KeyInfo' => array(),
+            'CanonicalizationMethod' => array(),
+            'SignatureMethod' => array(),
+            'Reference' => array(),
+            'Transforms' => array(),
+            'Transform' => array(),
+            'DigestMethod' => array(),
+            'DigestValue' => array(),
+        );
+        for ($child = $parent->firstChild; $child !== null; $child = $child->nextSibling) {
+            if ($child->nodeType !== XML_ELEMENT_NODE) {
+                continue;
+            }
+            if ($child->namespaceURI !== OneLogin_Saml2_Constants::NS_DS) {
+                throw new Exception($message);
+            }
+            $children[$child->localName][] = $child;
+        }
+        return $children;
     }
 
     /**

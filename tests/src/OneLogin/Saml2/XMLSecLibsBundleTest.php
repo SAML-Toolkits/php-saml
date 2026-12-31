@@ -4,7 +4,8 @@
  * Unit tests for the classes of the bundled xmlseclibs (XMLSecurityKey,
  * XMLSecurityDSig and XMLSecEnc) used directly: the checks that xmlseclibs
  * 3.1.6, 3.2.0 and 3.2.1 added, how the URI of a Reference and of a
- * RetrievalMethod is resolved and the limit of EncryptedKey references.
+ * RetrievalMethod is resolved, the limit of EncryptedKey references and how
+ * the elements of a Signature and of an EncryptedData are looked up.
  */
 class OneLogin_Saml2_XMLSecLibsBundleTest extends PHPUnit_Framework_TestCase
 {
@@ -451,6 +452,86 @@ class OneLogin_Saml2_XMLSecLibsBundleTest extends PHPUnit_Framework_TestCase
             false,
             'embedded EncryptedKey'
         );
+    }
+
+    /**
+     * As in xmlseclibs 5.0.0, the elements of a Signature and of an
+     * EncryptedData are looked up with the prefixes that the library
+     * registers, also when the document declares those prefixes, and an
+     * EncryptedKey is an element of the XML Encryption namespace.
+     *
+     * @covers XMLSecurityDSig::validateReference
+     * @covers XMLSecurityDSig::verify
+     * @covers XMLSecEnc::locateKey
+     * @covers XMLSecEnc::staticLocateKeyInfo
+     */
+    public function testLookupsUseTheNamespacesOfTheLibrary()
+    {
+        $declarations = '';
+        foreach (array('secdsig', 'xmlsecdsig', 'xmlsecenc', 'xmlencr') as $prefix) {
+            $declarations .= ' xmlns:'.$prefix.'="urn:other"';
+        }
+
+        // A Signature
+        $signed = preg_replace('#^<Root#', '<Root'.$declarations, $this->getSignedXml());
+        $this->assertContains('xmlns:secdsig="urn:other"', $signed);
+        $dsig = $this->locateSignature($signed);
+        $key = $dsig->locateKey();
+        $this->assertInstanceOf('XMLSecurityKey', $key);
+        $this->assertSame(XMLSecurityKey::RSA_SHA256, $key->type);
+        $this->assertTrue($dsig->validateReference());
+        $key->loadKey($this->_settings->getSPcert(), false, true);
+        $this->assertSame(1, $dsig->verify($key));
+
+        // An EncryptedData with its EncryptedKey
+        $dom = new DOMDocument();
+        $dom->loadXML('<Root><Item>content</Item></Root>');
+        $sessionKey = new XMLSecurityKey(XMLSecurityKey::AES128_CBC);
+        $sessionKey->generateSessionKey();
+        $keyTransport = new XMLSecurityKey(XMLSecurityKey::RSA_OAEP_MGF1P, array('type' => 'public'));
+        $keyTransport->loadKey($this->_settings->getSPcert(), false, true);
+        $enc = new XMLSecEnc();
+        $enc->setNode($dom->documentElement->firstChild);
+        $enc->type = XMLSecEnc::Element;
+        $enc->encryptKey($keyTransport, $sessionKey);
+        $enc->encryptNode($sessionKey);
+        $encrypted = preg_replace('#^<Root#', '<Root'.$declarations, $dom->saveXML($dom->documentElement));
+        $this->assertContains('xmlns:xmlsecenc="urn:other"', $encrypted);
+
+        $dom = new DOMDocument();
+        $dom->loadXML($encrypted);
+        $enc = new XMLSecEnc();
+        $encryptedData = $enc->locateEncryptedData($dom);
+        $enc->setNode($encryptedData);
+        $enc->type = $encryptedData->getAttribute('Type');
+        $dataKey = $enc->locateKey();
+        $this->assertInstanceOf('XMLSecurityKey', $dataKey);
+        $this->assertSame(XMLSecurityKey::AES128_CBC, $dataKey->type);
+        $keyInfo = $enc->locateKeyInfo($dataKey);
+        $this->assertTrue($keyInfo->isEncrypted);
+        $this->assertSame(XMLSecurityKey::RSA_OAEP_MGF1P, $keyInfo->type);
+        $keyInfo->loadKey($this->_settings->getSPkey());
+        $dataKey->loadKey($keyInfo->encryptedCtx->decryptKey($keyInfo));
+        $this->assertSame('<Item>content</Item>', $enc->decryptNode($dataKey, false));
+
+        // Elements of another namespace are not the EncryptionMethod nor an EncryptedKey
+        $dom = new DOMDocument();
+        $dom->loadXML(
+            '<xenc:EncryptedData xmlns:xenc="'.XMLSecEnc::XMLENCNS.'" xmlns:xmlsecenc="urn:other" Type="'.XMLSecEnc::Element.'">'
+            .'<xmlsecenc:EncryptionMethod Algorithm="'.XMLSecurityKey::TRIPLEDES_CBC.'"/>'
+            .'<xenc:EncryptionMethod Algorithm="'.XMLSecurityKey::AES256_CBC.'"/>'
+            .'<xenc:CipherData><xenc:CipherValue>AAAA</xenc:CipherValue></xenc:CipherData>'
+            .'</xenc:EncryptedData>'
+        );
+        $enc = new XMLSecEnc();
+        $enc->setNode($dom->documentElement);
+        $this->assertSame(XMLSecurityKey::AES256_CBC, $enc->locateKey()->type);
+
+        $otherKey = '<o:EncryptedKey xmlns:o="urn:other"><xenc:EncryptionMethod Algorithm="'.XMLSecurityKey::RSA_OAEP_MGF1P.'"/>'
+            .'<xenc:CipherData><xenc:CipherValue>AAAA</xenc:CipherValue></xenc:CipherData></o:EncryptedKey>';
+        $key = $this->locateKeyInfo($otherKey, '');
+        $this->assertFalse($key->isEncrypted);
+        $this->assertSame(XMLSecurityKey::AES128_CBC, $key->type);
     }
 
     /**

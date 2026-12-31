@@ -99,7 +99,7 @@ Installation
 
 ### Dependencies ###
 
- * `php > 5.4` and some core extensions like `php-xml`, `php-date`, `php-zlib`.
+ * `php >= 5.4` (and lower than 7.2) and some core extensions like `php-xml`, `php-date`, `php-zlib`.
  * `openssl`. Install the openssl library. It handles x509 certificates.
  * `mcrypt`. Install that library and its php driver if you're going to handle
    encrypted data (`nameID`, `assertions`).

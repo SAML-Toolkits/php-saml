@@ -15,7 +15,9 @@ later versions:
 - 3.2.1: An empty HMAC key is rejected (GHSA-mwcm-wf7h-hmgq).
 - 4.0.0: The chain of EncryptedKey/RetrievalMethod references is limited.
 - 5.0.0: Reference and RetrievalMethod URI fragments are compared exactly to
-  the Id attribute values.
+  the Id attribute values. Elements are looked up with the prefixes that the
+  library registers, also when the document declares those prefixes, and an
+  EncryptedKey is an element of the XML Encryption namespace.
 
 06, Nov 2019, 3.0.4
 Security Improvements:
