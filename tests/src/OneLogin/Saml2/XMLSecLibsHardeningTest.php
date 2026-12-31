@@ -94,10 +94,11 @@ class XMLSecLibsHardeningTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
-     * GHSA-m5mw-mr39-66vp, GHSA-w5f2-cpgp-pg76 and GHSA-cw72-f8pq-h4pg: the
-     * SignatureMethod is switched to hmac-sha1 and the HMAC is computed with the
-     * public certificate of the IdP (PEM and DER) as secret. Only RSA signature
-     * algorithms are accepted, so the HMAC code of xmlseclibs is never reached.
+     * GHSA-m5mw-mr39-66vp, GHSA-w5f2-cpgp-pg76, GHSA-cw72-f8pq-h4pg and
+     * GHSA-mwcm-wf7h-hmgq: the SignatureMethod is switched to hmac-sha1 and the
+     * HMAC is computed with the public certificate of the IdP (PEM and DER) or
+     * with an empty string as secret. Only RSA signature algorithms are accepted,
+     * so the HMAC code of xmlseclibs is never reached.
      *
      * @covers OneLogin\Saml2\Utils::validateSign
      * @covers OneLogin\Saml2\Response::isValid
@@ -108,6 +109,7 @@ class XMLSecLibsHardeningTest extends \PHPUnit\Framework\TestCase
         $secrets = array(
             'PEM' => Utils::formatCert($cert),
             'DER' => base64_decode($cert),
+            'empty' => '',
         );
 
         foreach ($secrets as $secret) {
@@ -146,14 +148,16 @@ class XMLSecLibsHardeningTest extends \PHPUnit\Framework\TestCase
                 'SigAlg' => XMLSecurityKey::HMAC_SHA1,
             );
             $signedQuery = 'SAMLRequest='.urlencode($getData['SAMLRequest']).'&RelayState='.urlencode($getData['RelayState']).'&SigAlg='.urlencode($getData['SigAlg']);
-            $getData['Signature'] = base64_encode(hash_hmac('sha1', $signedQuery, Utils::formatCert($cert), true));
+            foreach (array(Utils::formatCert($cert), '') as $secret) {
+                $getData['Signature'] = base64_encode(hash_hmac('sha1', $signedQuery, $secret, true));
 
-            try {
-                Utils::validateBinarySign('SAMLRequest', $getData, $idpData);
-                $this->fail('ValidationError was not raised');
-            } catch (ValidationError $e) {
-                $this->assertEquals('Invalid signAlg in the received Logout Request', $e->getMessage());
-                $this->assertEquals(ValidationError::INVALID_SIGNATURE, $e->getCode());
+                try {
+                    Utils::validateBinarySign('SAMLRequest', $getData, $idpData);
+                    $this->fail('ValidationError was not raised');
+                } catch (ValidationError $e) {
+                    $this->assertEquals('Invalid signAlg in the received Logout Request', $e->getMessage());
+                    $this->assertEquals(ValidationError::INVALID_SIGNATURE, $e->getCode());
+                }
             }
         }
     }

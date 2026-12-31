@@ -1820,6 +1820,9 @@ class Utils
 
         $objXMLSecDSig = new XMLSecurityDSig();
         $objXMLSecDSig->idKeys = array('ID');
+        // SAML does not use XPath Transforms: validateSignatureStructure() rejects
+        // them, and xmlseclibs is told not to process them either
+        $objXMLSecDSig->allowXPathTransforms = false;
 
         if ($xpath) {
             $nodeset = Utils::query($dom, $xpath);
