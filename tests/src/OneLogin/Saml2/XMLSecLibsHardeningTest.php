@@ -72,10 +72,11 @@ class OneLogin_Saml2_XMLSecLibsHardeningTest extends PHPUnit_Framework_TestCase
     }
 
     /**
-     * GHSA-m5mw-mr39-66vp, GHSA-w5f2-cpgp-pg76 and GHSA-cw72-f8pq-h4pg: the
-     * SignatureMethod is switched to hmac-sha1 and the HMAC is computed with the
-     * public certificate of the IdP (PEM and DER) as secret. Only RSA signature
-     * algorithms are accepted, so the HMAC code of xmlseclibs is never reached.
+     * GHSA-m5mw-mr39-66vp, GHSA-w5f2-cpgp-pg76, GHSA-cw72-f8pq-h4pg and
+     * GHSA-mwcm-wf7h-hmgq: the SignatureMethod is switched to hmac-sha1 and the
+     * HMAC is computed with the public certificate of the IdP (PEM and DER) or
+     * with an empty string as secret. Only RSA signature algorithms are accepted,
+     * so the HMAC code of xmlseclibs is never reached.
      *
      * @covers OneLogin_Saml2_Utils::validateSign
      * @covers OneLogin_Saml2_Response::isValid
@@ -86,6 +87,7 @@ class OneLogin_Saml2_XMLSecLibsHardeningTest extends PHPUnit_Framework_TestCase
         $secrets = array(
             'PEM' => OneLogin_Saml2_Utils::formatCert($cert),
             'DER' => base64_decode($cert),
+            'empty' => '',
         );
 
         foreach ($secrets as $secret) {
@@ -124,14 +126,16 @@ class OneLogin_Saml2_XMLSecLibsHardeningTest extends PHPUnit_Framework_TestCase
                 'SigAlg' => XMLSecurityKey::HMAC_SHA1,
             );
             $signedQuery = 'SAMLRequest='.urlencode($getData['SAMLRequest']).'&RelayState='.urlencode($getData['RelayState']).'&SigAlg='.urlencode($getData['SigAlg']);
-            $getData['Signature'] = base64_encode(hash_hmac('sha1', $signedQuery, OneLogin_Saml2_Utils::formatCert($cert), true));
+            foreach (array(OneLogin_Saml2_Utils::formatCert($cert), '') as $secret) {
+                $getData['Signature'] = base64_encode(hash_hmac('sha1', $signedQuery, $secret, true));
 
-            try {
-                OneLogin_Saml2_Utils::validateBinarySign('SAMLRequest', $getData, $idpData);
-                $this->fail('OneLogin_Saml2_ValidationError was not raised');
-            } catch (OneLogin_Saml2_ValidationError $e) {
-                $this->assertEquals('Invalid signAlg in the received Logout Request', $e->getMessage());
-                $this->assertEquals(OneLogin_Saml2_ValidationError::INVALID_SIGNATURE, $e->getCode());
+                try {
+                    OneLogin_Saml2_Utils::validateBinarySign('SAMLRequest', $getData, $idpData);
+                    $this->fail('OneLogin_Saml2_ValidationError was not raised');
+                } catch (OneLogin_Saml2_ValidationError $e) {
+                    $this->assertEquals('Invalid signAlg in the received Logout Request', $e->getMessage());
+                    $this->assertEquals(OneLogin_Saml2_ValidationError::INVALID_SIGNATURE, $e->getCode());
+                }
             }
         }
     }
@@ -235,9 +239,10 @@ class OneLogin_Saml2_XMLSecLibsHardeningTest extends PHPUnit_Framework_TestCase
             str_replace('<ds:DigestValue>', '<ds:DigestValue>AAAA</ds:DigestValue><ds:DigestValue>', $signed),
             'Invalid Reference structure in the Signature'
         );
+        // Rejected by xmlseclibs, that requires one SignatureMethod
         $this->assertSignatureRejected(
             str_replace($signatureMethod, $signatureMethod.'<ds:SignatureMethod Algorithm="'.XMLSecurityKey::HMAC_SHA1.'"/>', $signed),
-            'Unsupported signing algorithm.'
+            'We have no idea about the key'
         );
         $this->assertSignatureRejected(
             str_replace($canonicalizationMethod, '<ds:CanonicalizationMethod Algorithm="http://www.w3.org/2006/12/xml-c14n11"/>', $signed),

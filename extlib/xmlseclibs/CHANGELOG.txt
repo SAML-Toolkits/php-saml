@@ -1,5 +1,22 @@
 xmlseclibs.php
 
+Copy bundled with php-saml 2.x: xmlseclibs 3.1.2 with mcrypt for the block
+ciphers (no AES-GCM, RSA-OAEP only with MGF1 and SHA-1) and these changes of
+later versions:
+- 3.1.4: A canonicalization that fails raises an Exception (CVE-2025-66475).
+- 3.1.6: HMAC keys must be shared secrets and are compared in constant time,
+  verify() requires the key of the SignatureMethod, the padding and length of
+  block cipher data are validated, decrypted XML is parsed without external
+  entities (GHSA-m5mw-mr39-66vp, GHSA-w5f2-cpgp-pg76, GHSA-7h47-29x2-r2gc,
+  GHSA-7hf8-fh6v-wmm6).
+- 3.2.0: XMLSecurityDSig::$allowXPathTransforms, a Reference URI identifies
+  exactly one element and none in a document with entity references, the
+  validated nodes are cleared when the validation fails (GHSA-9wcx-p7hr-f935).
+- 3.2.1: An empty HMAC key is rejected (GHSA-mwcm-wf7h-hmgq).
+- 4.0.0: The chain of EncryptedKey/RetrievalMethod references is limited.
+- 5.0.0: Reference and RetrievalMethod URI fragments are compared exactly to
+  the Id attribute values.
+
 06, Nov 2019, 3.0.4
 Security Improvements:
 - Insure only a single SignedInfo element exists within a signature during 
