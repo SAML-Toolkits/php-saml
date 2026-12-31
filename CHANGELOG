@@ -1,6 +1,10 @@
 CHANGELOG
 =========
 
+v3.11.3
+* Update xmlseclibs version requirement to 3.2.1, which fixes GHSA-mwcm-wf7h-hmgq. The toolkit only accepts RSA signature algorithms, so it does not use the HMAC keys that the advisory is about
+* `Utils::validateSign` disables the XPath Transforms of xmlseclibs (`XMLSecurityDSig::$allowXPathTransforms`, available since xmlseclibs 3.2.0). A Signature with an XPath Transform is already rejected by the toolkit since 3.9.0, and the error it reports does not change
+
 v3.11.2
 * Update xmlseclibs version requirement to 3.2.0. xmlseclibs 3.1.6 fixes GHSA-7h47-29x2-r2gc, GHSA-m5mw-mr39-66vp, GHSA-w5f2-cpgp-pg76 and GHSA-7hf8-fh6v-wmm6, and xmlseclibs 3.2.0 fixes GHSA-9wcx-p7hr-f935. GHSA-39hg-wfcm-v4wv and GHSA-7mf5-fjj8-mvjc are only fixed in xmlseclibs 4.x; the toolkit keeps mitigating them as it does since 3.9.0
 * A Signature whose SignedInfo has several SignatureMethod elements is now rejected by xmlseclibs with "We have no idea about the key" (it was "Unsupported signing algorithm.")
