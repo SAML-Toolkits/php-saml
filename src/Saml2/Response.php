@@ -720,16 +720,7 @@ class Response
                     Error::PRIVATE_KEY_NOT_FOUND
                 );
             }
-            $seckey = new XMLSecurityKey(XMLSecurityKey::RSA_1_5, array('type' => 'private'));
-            $seckey->loadKey($pem);
-
-            $security = $this->_settings->getSecurityData();
-            $nameId = Utils::decryptElement(
-                $encryptedData,
-                $seckey,
-                allowRSA15KeyTransport: $security['allowRSA15KeyTransport'],
-                allowCBCEncryption: $security['allowCBCEncryption']
-            );
+            $nameId = $this->decryptNameId($encryptedData, $pem);
 
         } else {
             $entries = $this->_queryAssertion('/saml:Subject/saml:NameID');
@@ -1296,14 +1287,10 @@ class Response
             libxml_use_internal_errors($useInternalErrors);
         }
 
-        // check if the Subject of the decrypted assertion contains an encryptedID
-        $encryptedData = Utils::query($decrypted, '/saml:Assertion/saml:Subject/saml:EncryptedID/xenc:EncryptedData')->item(0);
-
-        if ($encryptedData) {
-            // decrypt the encryptedID
+        // An EncryptedID in the Subject of the decrypted assertion is not decrypted here: that would change
+        // the signed content of the assertion. It is decrypted once the signature is validated (getNameIdData)
+        if (Utils::query($decrypted, '/saml:Assertion/saml:Subject/saml:EncryptedID/xenc:EncryptedData')->length > 0) {
             $this->encryptedNameId = true;
-            $nameId = $this->decryptNameId($encryptedData, $pem);
-            Utils::treeCopyReplace($encryptedData->parentNode, $nameId);
         }
 
         if ($encData->parentNode instanceof DOMDocument) {
