@@ -147,6 +147,46 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
+     * Tests that the validateXML method of the Utils accepts the XML Encryption 1.1
+     * parameters of rsa-oaep, such as xenc11:MGF, and still rejects unknown ones
+     *
+     * @covers OneLogin\Saml2\Utils::validateXML
+     */
+    public function testValidateXMLEncryption11()
+    {
+        $mgf1sha256 = 'http://www.w3.org/2009/xmlenc11#mgf1sha256';
+        $assertion = '<saml:Assertion xmlns:saml="' . Constants::NS_SAML . '" ID="_a1" Version="2.0" IssueInstant="2014-03-31T18:23:24Z">'
+            . '<saml:Issuer>http://idp.example.com/</saml:Issuer>'
+            . '</saml:Assertion>';
+        $encryptedData = $this->encryptForSP($assertion, XMLSecurityKey::RSA_OAEP, null, false, XMLSecurityKey::AES128_GCM, array(XMLSecurityDSig::SHA256, $mgf1sha256));
+        $this->assertStringContainsString('<xenc11:MGF xmlns:xenc11="http://www.w3.org/2009/xmlenc11#" Algorithm="' . $mgf1sha256 . '"/>', $encryptedData);
+
+        $response = '<samlp:Response xmlns:samlp="' . Constants::NS_SAMLP . '" xmlns:saml="' . Constants::NS_SAML . '" ID="_r1" Version="2.0" IssueInstant="2014-03-31T18:23:24Z">'
+            . '<saml:Issuer>http://idp.example.com/</saml:Issuer>'
+            . '<samlp:Status><samlp:StatusCode Value="' . Constants::STATUS_SUCCESS . '"/></samlp:Status>'
+            . '<saml:EncryptedAssertion>' . $encryptedData . '</saml:EncryptedAssertion>'
+            . '</samlp:Response>';
+        $this->assertInstanceOf(DOMDocument::class, Utils::validateXML($response, 'saml-schema-protocol-2.0.xsd'));
+
+        $unknown = str_replace('<xenc11:MGF ', '<xenc11:Unknown ', $response);
+        $this->assertSame('invalid_xml', Utils::validateXML($unknown, 'saml-schema-protocol-2.0.xsd'));
+
+        $metadata = '<md:EntityDescriptor xmlns:md="' . Constants::NS_MD . '" entityID="http://sp.example.com/">'
+            . '<md:SPSSODescriptor protocolSupportEnumeration="' . Constants::NS_SAMLP . '">'
+            . '<md:KeyDescriptor use="encryption">'
+            . '<ds:KeyInfo xmlns:ds="' . Constants::NS_DS . '"><ds:KeyName>sp</ds:KeyName></ds:KeyInfo>'
+            . '<md:EncryptionMethod Algorithm="' . XMLSecurityKey::RSA_OAEP . '">'
+            . '<ds:DigestMethod xmlns:ds="' . Constants::NS_DS . '" Algorithm="' . XMLSecurityDSig::SHA256 . '"/>'
+            . '<xenc11:MGF xmlns:xenc11="http://www.w3.org/2009/xmlenc11#" Algorithm="' . $mgf1sha256 . '"/>'
+            . '</md:EncryptionMethod>'
+            . '</md:KeyDescriptor>'
+            . '<md:AssertionConsumerService Binding="' . Constants::BINDING_HTTP_POST . '" Location="http://sp.example.com/acs" index="1"/>'
+            . '</md:SPSSODescriptor>'
+            . '</md:EntityDescriptor>';
+        $this->assertInstanceOf(DOMDocument::class, Utils::validateXML($metadata, 'saml-schema-metadata-2.0.xsd'));
+    }
+
+    /**
      * Tests the formatCert method of the Utils
      *
      * @covers OneLogin\Saml2\Utils::formatCert
