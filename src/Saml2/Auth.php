@@ -831,7 +831,8 @@ class Auth
      * Returns the most recently-constructed/processed
      * XML SAML response (SAMLResponse, LogoutResponse).
      * If the SAMLResponse was encrypted, by default tries
-     * to return the decrypted XML.
+     * to return the decrypted XML (an EncryptedID in the
+     * Subject of the Assertion is kept encrypted).
      *
      * @return string|null The Response XML
      */

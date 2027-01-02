@@ -1,6 +1,18 @@
 CHANGELOG
 =========
 
+v4.7.1
+
+* [#683](https://github.com/SAML-Toolkits/php-saml/pull/683) Fix [#627](https://github.com/SAML-Toolkits/php-saml/issues/627) A signed Assertion with an EncryptedID in its Subject, delivered in an EncryptedAssertion, is accepted. Its signature was rejected ("Reference validation failed") because the EncryptedID was decrypted, which changes the signed content, before the signature was validated. The EncryptedID of an EncryptedAssertion is now handled as the one of a not encrypted Assertion: `Response::isValid()` decrypts it once the signatures are validated, and `getNameIdData`/`getNameId` decrypt it too. It is decrypted only once, whatever the number of calls. What changes:
+  * An EncryptedID that can not be decrypted, or that uses an algorithm rejected by the `security.allowCBCEncryption` or `security.allowRSA15KeyTransport` settings, no longer makes the Assertion unavailable: `encrypted` is true and the rest of the Assertion can be read. `isValid()` returns false, with the same error as before (`ValidationError::DECRYPTION_FAILED`, `ENCRYPTION_ALGORITHM_NOT_ALLOWED`...) if the signatures are valid, and with the error of the signature validation if they are not. `getNameIdData`/`getNameId` throw the decryption error (they threw `ValidationError::NO_NAMEID`)
+  * `Response::getXMLDocument` and `Auth::getLastResponseXML` return the decrypted Assertion with the EncryptedID in its Subject, not with the decrypted NameID
+  * In strict mode, the EncryptedID is validated against the XML schema with the rest of the decrypted Assertion, as it already was in a not encrypted Assertion
+  * The EncryptedID of a not encrypted Assertion whose EncryptedData has no EncryptedKey is reported with `ValidationError::DECRYPTION_FAILED` ("Failure decrypting Data"), as in an EncryptedAssertion, instead of `KEY_ALGORITHM_ERROR`
+* [#684](https://github.com/SAML-Toolkits/php-saml/pull/684) The tests do not depend on the order in which they are executed. `Utils::loadXML` and `Utils::validateXML` leave the libxml error handling of the application (`libxml_use_internal_errors`) as they found it: `validateXML` left it enabled, and `loadXML` now enables it while it loads the XML. What changes:
+  * `Utils::loadXML` reports an XML that is not well formed only by returning false, it does not emit PHP warnings. An application that converts the PHP warnings into exceptions (the error handler of a framework, for example) got an ErrorException instead. That also happened with an XML that libxml loads with warnings (a prefix with no namespace declared, for example): it is now loaded, as in an application without such a handler
+  * The libxml errors of the XML that the toolkit loads are not kept, so `libxml_get_errors()` does not return them. If the application enabled `libxml_use_internal_errors`, the errors pending when `Utils::loadXML` is called are cleared
+* `LogoutRequest::getNameIdData`, `getNameId`, `getIssuer` and `getSessionIndexes` throw an `Error` (`Error::SAML_LOGOUTREQUEST_INVALID`, "LogoutRequest could not be processed") for an XML that can not be loaded, as `LogoutRequest::getID` does. It was a PHP TypeError
+
 v4.7.0
 
 * [#687](https://github.com/SAML-Toolkits/php-saml/pull/687) Update xmlseclibs requirement to ^5.0.3. See [GHSA-c6f7-963g-57x7](https://github.com/robrichards/xmlseclibs/security/advisories/GHSA-c6f7-963g-57x7), which affects every xmlseclibs 4.X version (Composer 2.9 and later refuses to install them)

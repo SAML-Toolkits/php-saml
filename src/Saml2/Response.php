@@ -1446,7 +1446,8 @@ class Response
     }
 
     /**
-     * Returns the SAML Response document (If contains an encrypted assertion, decrypts it)
+     * Returns the SAML Response document (If contains an encrypted assertion, decrypts it.
+     * An EncryptedID in its Subject is kept encrypted)
      *
      * @return DomDocument SAML Response
      */
