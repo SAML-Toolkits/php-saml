@@ -1239,6 +1239,47 @@ class LogoutRequestTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
+     * A LogoutRequest that can not be loaded is reported by the static methods that read it
+     * with the same Error as getID
+     *
+     * @covers OneLogin\Saml2\LogoutRequest::getNameIdData
+     * @covers OneLogin\Saml2\LogoutRequest::getNameId
+     * @covers OneLogin\Saml2\LogoutRequest::getIssuer
+     * @covers OneLogin\Saml2\LogoutRequest::getSessionIndexes
+     *
+     * @dataProvider unloadableLogoutRequestMethods
+     */
+    public function testUnloadableLogoutRequest($method)
+    {
+        $settingsDir = TEST_ROOT .'/settings/';
+        include $settingsDir.'settings1.php';
+        $settings = new Settings($settingsInfo);
+        $logoutRequest = new LogoutRequest($settings);
+        $xml = $logoutRequest->getXML();
+
+        $this->assertNotEmpty(LogoutRequest::getIssuer($xml));
+
+        try {
+            LogoutRequest::$method($xml.'<garbage>');
+            $this->fail('Error was not raised');
+        } catch (Error $e) {
+            $this->assertSame('LogoutRequest could not be processed', $e->getMessage());
+            $this->assertSame(Error::SAML_LOGOUTREQUEST_INVALID, $e->getCode());
+        }
+    }
+
+    public function unloadableLogoutRequestMethods()
+    {
+        return array(
+            'getID' => array('getID'),
+            'getNameIdData' => array('getNameIdData'),
+            'getNameId' => array('getNameId'),
+            'getIssuer' => array('getIssuer'),
+            'getSessionIndexes' => array('getSessionIndexes'),
+        );
+    }
+
+    /**
      * Tests that the values written in the LogoutRequest are escaped, so the
      * XML is well formed and has the values received (#674)
      *
