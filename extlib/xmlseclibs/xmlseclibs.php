@@ -260,10 +260,13 @@ class XMLSecurityKey {
 
     public function loadKey($key, $isFile=false, $isCert = false) {
         if ($isFile) {
-            $this->key = file_get_contents($key);
-        } else {
-            $this->key = $key;
+            $key = file_get_contents($key);
         }
+        /* A HMAC key is a shared secret: certificates and asymmetric keys are not loaded as one */
+        if ($this->cryptParams['library'] === XMLSecurityKey::HMAC_SHA1 && ($isCert || self::hasHmacKeyMaterial($key))) {
+            throw new Exception('Invalid HMAC key material');
+        }
+        $this->key = $key;
         if ($isCert) {
             $this->key = openssl_x509_read($this->key);
             openssl_x509_export($this->key, $str_cert);
@@ -303,6 +306,54 @@ class XMLSecurityKey {
         }
     }
 
+    /**
+     * Check for a matching pair of key or certificate PEM delimiters.
+     *
+     * @param mixed $key
+     * @return bool
+     */
+    private static function hasPemKeyDelimiters($key) {
+        if (! is_string($key)) {
+            return false;
+        }
+        foreach (array('CERTIFICATE', 'TRUSTED CERTIFICATE', 'X509 CERTIFICATE', 'PUBLIC KEY', 'RSA PUBLIC KEY',
+            'PRIVATE KEY', 'ENCRYPTED PRIVATE KEY', 'RSA PRIVATE KEY', 'EC PRIVATE KEY', 'DSA PRIVATE KEY') as $label) {
+            $opening = '-----BEGIN ' . $label . '-----';
+            $start = strpos($key, $opening);
+            if ($start !== false && strpos($key, '-----END ' . $label . '-----', $start + strlen($opening)) !== false) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the value is a certificate or an asymmetric key (PEM, DER or base64).
+     *
+     * @param mixed $key
+     * @return bool
+     */
+    private static function hasHmacKeyMaterial($key) {
+        return self::hasPemKeyDelimiters($key) || XMLSecHmacKeyMaterial::matches($key);
+    }
+
+    /**
+     * Returns the loaded key as the string that the HMAC is computed with,
+     * or null when there is no key, it is empty or it is not a shared secret.
+     *
+     * @return string|null
+     */
+    private function getHmacKey() {
+        $key = $this->key;
+        if (is_object($key) && method_exists($key, '__toString')) {
+            $key = (string) $key;
+        }
+        if (! is_scalar($key) || (string) $key === '' || self::hasHmacKeyMaterial($key)) {
+            return null;
+        }
+        return (string) $key;
+    }
+
     private function encryptMcrypt($data) {
         $td = mcrypt_module_open($this->cryptParams['cipher'], '', $this->cryptParams['mode'], '');
         $this->iv = mcrypt_create_iv (mcrypt_enc_get_iv_size($td), MCRYPT_RAND);
@@ -322,18 +373,37 @@ class XMLSecurityKey {
     private function decryptMcrypt($data) {
         $td = mcrypt_module_open($this->cryptParams['cipher'], '', $this->cryptParams['mode'], '');
         $iv_length = mcrypt_enc_get_iv_size($td);
+        $isCbc = $this->cryptParams['mode'] == MCRYPT_MODE_CBC;
+        $block_size = mcrypt_enc_get_block_size($td);
+
+        if ($isCbc) {
+            /* The data is the IV followed by one or more complete blocks */
+            $length = is_string($data) ? strlen($data) : 0;
+            if ($length <= $iv_length || (($length - $iv_length) % $block_size) != 0) {
+                mcrypt_module_close($td);
+                throw new Exception('Failure decrypting Data');
+            }
+        }
 
         $this->iv = substr($data, 0, $iv_length);
         $data = substr($data, $iv_length);
 
-        mcrypt_generic_init($td, $this->key, $this->iv);
+        $init = mcrypt_generic_init($td, $this->key, $this->iv);
+        if ($init === false || $init < 0) {
+            /* The module is already closed when the initialization fails */
+            throw new Exception('Failure decrypting Data');
+        }
         $decrypted_data = mdecrypt_generic($td, $data);
         mcrypt_generic_deinit($td);
         mcrypt_module_close($td);
-        if ($this->cryptParams['mode'] == MCRYPT_MODE_CBC) {
-            $dataLen = strlen($decrypted_data);
-            $paddingLength = substr($decrypted_data, $dataLen - 1, 1);
-            $decrypted_data = substr($decrypted_data, 0, $dataLen - ord($paddingLength));
+        if ($isCbc) {
+            /* The last byte is the number of padding bytes: 1 to the block size */
+            $dataLen = is_string($decrypted_data) ? strlen($decrypted_data) : 0;
+            $paddingLength = $dataLen > 0 ? ord($decrypted_data[$dataLen - 1]) : 0;
+            if ($paddingLength < 1 || $paddingLength > $block_size || $paddingLength > $dataLen) {
+                throw new Exception('Failure decrypting Data');
+            }
+            $decrypted_data = (string) substr($decrypted_data, 0, $dataLen - $paddingLength);
         }
         return $decrypted_data;
     }
@@ -436,17 +506,47 @@ class XMLSecurityKey {
             case 'openssl':
                 return $this->signOpenSSL($data);
             case (XMLSecurityKey::HMAC_SHA1):
-                return hash_hmac("sha1", $data, $this->key, true);
+                $key = $this->getHmacKey();
+                if ($key === null) {
+                    throw new Exception('Invalid HMAC key material');
+                }
+                return hash_hmac("sha1", $data, $key, true);
         }
     }
 
+    /**
+     * Verifies the signature of the data.
+     *
+     * Returns, with a RSA key (see openssl_verify):
+     *  1 on succesful signature verification,
+     *  0 when signature verification failed,
+     *  -1 if an error occurred during processing.
+     *
+     * NOTE: be very careful when checking the return value, because in PHP,
+     * -1 will be cast to True when in boolean context. So always check the
+     * return value in a strictly typed way, e.g. "$obj->verify(...) === 1".
+     *
+     * Returns a bool for HMAC-SHA1. The result is false when the key is unset,
+     * empty, or not usable as an HMAC key.
+     *
+     * @param string $data
+     * @param string $signature
+     * @return bool|int
+     */
     public function verifySignature($data, $signature) {
         switch ($this->cryptParams['library']) {
             case 'openssl':
                 return $this->verifyOpenSSL($data, $signature);
             case (XMLSecurityKey::HMAC_SHA1):
-                $expectedSignature = hash_hmac("sha1", $data, $this->key, true);
-                return strcmp($signature, $expectedSignature) == 0;
+                $key = $this->getHmacKey();
+                if ($key === null) {
+                    return false;
+                }
+                $expectedSignature = hash_hmac("sha1", $data, $key, true);
+                if ($signature === null || is_scalar($signature)) {
+                    $signature = (string) $signature;
+                }
+                return XMLSecByteComparison::equals($expectedSignature, $signature);
         }
     }
 
@@ -533,9 +633,10 @@ class XMLSecurityKey {
      * Create key from an EncryptedKey-element.
      *
      * @param DOMElement $element  The EncryptedKey-element.
+     * @param int        $depth    The number of EncryptedKey references followed to reach the element.
      * @return XMLSecurityKey  The new key.
      */
-    public static function fromEncryptedKeyElement(DOMElement $element) {
+    public static function fromEncryptedKeyElement(DOMElement $element, $depth = 0) {
 
         $objenc = new XMLSecEnc();
         $objenc->setNode($element);
@@ -544,7 +645,7 @@ class XMLSecurityKey {
         }
         $objKey->isEncrypted = true;
         $objKey->encryptedCtx = $objenc;
-        XMLSecEnc::staticLocateKeyInfo($objKey, $element);
+        XMLSecEnc::staticLocateKeyInfo($objKey, $element, $depth);
         return $objKey;
     }
 
@@ -573,6 +674,16 @@ class XMLSecurityDSig {
     public $sigNode = null;
     public $idKeys = array();
     public $idNS = array();
+
+    /**
+     * Only the boolean false disables XPath 1.0 transforms during reference
+     * validation: validateReference() then throws an Exception when a
+     * Reference declares one. Signing is not affected.
+     *
+     * @var bool
+     */
+    public $allowXPathTransforms = true;
+
     private $signedInfo = null;
     private $xPathCtx = null;
     private $canonicalMethod = null;
@@ -592,6 +703,11 @@ class XMLSecurityDSig {
         $this->xPathCtx = null;
     }
 
+    /*
+     * The queries of this class and of XMLSecEnc are evaluated with false as
+     * registerNodeNS: their prefixes are the ones registered in the DOMXPath
+     * object, also when the document declares them.
+     */
     private function getXPathObj() {
         if (empty($this->xPathCtx) && ! empty($this->sigNode)) {
             $xpath = new DOMXPath($this->sigNode->ownerDocument);
@@ -621,10 +737,10 @@ class XMLSecurityDSig {
             $xpath = new DOMXPath($doc);
             $xpath->registerNamespace('secdsig', XMLSecurityDSig::XMLDSIGNS);
             $query = ".//secdsig:Signature";
-            $nodeset = $xpath->query($query, $objDoc);
+            $nodeset = $xpath->query($query, $objDoc, false);
             $this->sigNode = $nodeset->item($pos);
             $query = "./secdsig:SignedInfo";
-            $nodeset = $xpath->query($query, $this->sigNode);
+            $nodeset = $xpath->query($query, $this->sigNode, false);
             if ($nodeset->length > 1) {
                 throw new Exception("Invalid structure - Too many SignedInfo elements found");
             }
@@ -656,10 +772,10 @@ class XMLSecurityDSig {
         }
         if ($xpath = $this->getXPathObj()) {
             $query = './'.$this->searchpfx.':SignedInfo';
-            $nodeset = $xpath->query($query, $this->sigNode);
+            $nodeset = $xpath->query($query, $this->sigNode, false);
             if ($sinfo = $nodeset->item(0)) {
                 $query = './'.$this->searchpfx.'CanonicalizationMethod';
-                $nodeset = $xpath->query($query, $sinfo);
+                $nodeset = $xpath->query($query, $sinfo, false);
                 if (! ($canonNode = $nodeset->item(0))) {
                     $canonNode = $this->createNewSignNode('CanonicalizationMethod');
                     $sinfo->insertBefore($canonNode, $sinfo->firstChild);
@@ -717,13 +833,13 @@ class XMLSecurityDSig {
         if ($doc) {
             $xpath = $this->getXPathObj();
             $query = "./secdsig:SignedInfo";
-            $nodeset = $xpath->query($query, $this->sigNode);
+            $nodeset = $xpath->query($query, $this->sigNode, false);
             if ($nodeset->length > 1) {
                 throw new Exception("Invalid structure - Too many SignedInfo elements found");
             }
             if ($signInfoNode = $nodeset->item(0)) {
                 $query = "./secdsig:CanonicalizationMethod";
-                $nodeset = $xpath->query($query, $signInfoNode);
+                $nodeset = $xpath->query($query, $signInfoNode, false);
                 $prefixList = null;
                 if ($canonNode = $nodeset->item(0)) {
                     $canonicalmethod = $canonNode->getAttribute('Algorithm');
@@ -778,19 +894,32 @@ class XMLSecurityDSig {
         $xpath = new DOMXPath($refNode->ownerDocument);
         $xpath->registerNamespace('secdsig', XMLSecurityDSig::XMLDSIGNS);
         $query = 'string(./secdsig:DigestMethod/@Algorithm)';
-        $digestAlgorithm = $xpath->evaluate($query, $refNode);
+        $digestAlgorithm = $xpath->evaluate($query, $refNode, false);
         $digValue = $this->calculateDigest($digestAlgorithm, $data, false);
         $query = 'string(./secdsig:DigestValue)';
-        $digestValue = $xpath->evaluate($query, $refNode);
-        return ($digValue === base64_decode($digestValue));
+        $digestValue = $xpath->evaluate($query, $refNode, false);
+        return XMLSecByteComparison::equals($digValue, base64_decode($digestValue));
+    }
+
+    /**
+     * The Transform elements of a Reference, selected by namespace URI so the
+     * prefixes declared in the document do not change the selection.
+     *
+     * @param DOMXPath $xpath
+     * @param DOMNode  $refNode
+     * @return DOMNodeList
+     */
+    private function getTransformNodes($xpath, $refNode) {
+        $namespace = 'namespace-uri()="' . XMLSecurityDSig::XMLDSIGNS . '"';
+        $query = './*[local-name()="Transforms" and ' . $namespace . ']/*[local-name()="Transform" and ' . $namespace . ']';
+        return $xpath->query($query, $refNode);
     }
 
     public function processTransforms($refNode, $objData, $includeCommentNodes = true) {
         $data = $objData;
         $xpath = new DOMXPath($refNode->ownerDocument);
         $xpath->registerNamespace('secdsig', XMLSecurityDSig::XMLDSIGNS);
-        $query = './secdsig:Transforms/secdsig:Transform';
-        $nodelist = $xpath->query($query, $refNode);
+        $nodelist = $this->getTransformNodes($xpath, $refNode);
         $canonicalMethod = 'http://www.w3.org/TR/2001/REC-xml-c14n-20010315';
         $arXPath = null;
         $prefixList = null;
@@ -868,8 +997,148 @@ class XMLSecurityDSig {
         return $data;
     }
 
+    /**
+     * Local names of the ID attributes used for fragment lookup: 'Id' plus each
+     * configured idKeys entry without its prefix.
+     *
+     * @return array local name => true
+     */
+    private function eligibleIdLocalNames() {
+        $names = array('Id' => true);
+        if (is_array($this->idKeys)) {
+            foreach ($this->idKeys as $name) {
+                $name = XMLSecXPath::filterAttrName($name);
+                $pos = strrpos($name, ':');
+                if ($pos !== false) {
+                    $name = substr($name, $pos + 1);
+                }
+                if ($name !== '' && $name !== false) {
+                    $names[$name] = true;
+                }
+            }
+        }
+        return $names;
+    }
+
+    /**
+     * Linear firstChild/nextSibling walk. True if a retained entity reference node
+     * exists in element content, or as a child of an eligible ID attribute.
+     *
+     * @param DOMDocument $document
+     * @return bool
+     */
+    private function documentHasRetainedEntityReference($document) {
+        $names = $this->eligibleIdLocalNames();
+        $root = $document->documentElement;
+        $node = $root;
+        while ($node !== null) {
+            if ($node->nodeType === XML_ENTITY_REF_NODE) {
+                return true;
+            }
+            if ($node->nodeType === XML_ELEMENT_NODE && $node->hasAttributes()) {
+                foreach ($node->attributes as $attribute) {
+                    if (! isset($names[$attribute->localName])) {
+                        continue;
+                    }
+                    for ($c = $attribute->firstChild; $c !== null; $c = $c->nextSibling) {
+                        if ($c->nodeType === XML_ENTITY_REF_NODE) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            if ($node->nodeType === XML_ELEMENT_NODE && $node->firstChild !== null) {
+                $node = $node->firstChild;
+                continue;
+            }
+            while ($node !== null && $node->nextSibling === null) {
+                $node = $node->parentNode;
+                if ($node === null || $node->isSameNode($root)) {
+                    $node = null;
+                }
+            }
+            if ($node !== null) {
+                $node = $node->nextSibling;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Find the element that a Reference identifies with a "#identifier" URI.
+     *
+     * The identifier is compared, as it is, with the value of the Id attribute
+     * and of the idKeys attributes. Exactly one element must have it; null is
+     * returned otherwise, and when the document keeps entity references.
+     *
+     * @param DOMDocument $document
+     * @param string $identifier
+     * @return DOMElement|null
+     */
+    private function resolveFragment($document, $identifier) {
+        if ($this->documentHasRetainedEntityReference($document)) {
+            return null;
+        }
+
+        $xpath = new DOMXPath($document);
+        $registered = array();
+        if ($this->idNS && is_array($this->idNS)) {
+            foreach ($this->idNS as $prefix => $namespace) {
+                $xpath->registerNamespace($prefix, $namespace);
+                $registered[$prefix] = true;
+            }
+        }
+        $root = $document->documentElement;
+        $literal = XMLSecXPath::quoteValue($identifier);
+        $predicate = '@Id='.$literal;
+        if (is_array($this->idKeys)) {
+            foreach ($this->idKeys as $name) {
+                $name = XMLSecXPath::filterAttrName($name);
+                if ($name === '') {
+                    continue;
+                }
+                /*
+                 * A prefix of idKeys is the one of idNS; without it, the one
+                 * that the document element binds. Other declarations of the
+                 * document are not used for the lookup.
+                 */
+                $colon = strpos($name, ':');
+                if ($colon !== false) {
+                    $prefix = substr($name, 0, $colon);
+                    if (!isset($registered[$prefix])) {
+                        $namespace = $root instanceof DOMElement ? $root->lookupNamespaceURI($prefix) : null;
+                        if (is_string($namespace) && $namespace !== '') {
+                            $xpath->registerNamespace($prefix, $namespace);
+                        }
+                        $registered[$prefix] = true;
+                    }
+                }
+                $predicate .= ' or @'.$name.'='.$literal;
+            }
+        }
+        $candidates = $xpath->query('//*['.$predicate.']', null, false);
+        if ($candidates === false || $candidates->length !== 1) {
+            return null;
+        }
+        return $candidates->item(0);
+    }
+
+    private function nextAvailableValidatedNodeIndex($index) {
+        do {
+            $index = $index === PHP_INT_MAX ? 0 : $index + 1;
+        } while (isset($this->validatedNodes[$index]));
+
+        return $index;
+    }
+
+    /**
+     * @param DOMNode $refNode
+     * @return bool
+     * @throws Exception If the reference declares a disabled XPath transform.
+     */
     public function processRefNode($refNode) {
         $dataObject = null;
+        $identifier = null;
 
         /*
          * Depending on the URI, we may not want to include comments in the result
@@ -880,27 +1149,18 @@ class XMLSecurityDSig {
         if ($uri = $refNode->getAttribute("URI")) {
             $arUrl = parse_url($uri);
             if (empty($arUrl['path'])) {
-                if ($identifier = $arUrl['fragment']) {
+                if (! empty($arUrl['fragment'])) {
+                    $identifier = $arUrl['fragment'];
 
                     /* This reference identifies a node with the given id by using
                      * a URI on the form "#identifier". This should not include comments.
                      */
                     $includeCommentNodes = false;
 
-                    $xPath = new DOMXPath($refNode->ownerDocument);
-                    if ($this->idNS && is_array($this->idNS)) {
-                        foreach ($this->idNS AS $nspf=>$ns) {
-                            $xPath->registerNamespace($nspf, $ns);
-                        }
+                    $dataObject = $this->resolveFragment($refNode->ownerDocument, $identifier);
+                    if ($dataObject === null) {
+                        return false;
                     }
-                    $iDlist = '@Id="'.$identifier.'"';
-                    if (is_array($this->idKeys)) {
-                        foreach ($this->idKeys AS $idKey) {
-                            $iDlist .= " or @$idKey='$identifier'";
-                        }
-                    }
-                    $query = '//*['.$iDlist.']';
-                    $dataObject = $xPath->query($query)->item(0);
                 } else {
                     $dataObject = $refNode->ownerDocument;
                 }
@@ -913,6 +1173,14 @@ class XMLSecurityDSig {
 
             $dataObject = $refNode->ownerDocument;
         }
+        if ($this->allowXPathTransforms === false) {
+            $xpath = new DOMXPath($refNode->ownerDocument);
+            foreach ($this->getTransformNodes($xpath, $refNode) as $transform) {
+                if ($transform->getAttribute('Algorithm') === 'http://www.w3.org/TR/1999/REC-xpath-19991116') {
+                    throw new Exception('XPath transforms are disabled during reference validation.');
+                }
+            }
+        }
         $data = $this->processTransforms($refNode, $dataObject, $includeCommentNodes);
         if (!$this->validateDigest($refNode, $data)) {
             return false;
@@ -920,8 +1188,20 @@ class XMLSecurityDSig {
 
         if ($dataObject instanceof DOMNode) {
             /* Add this node to the list of validated nodes. */
-            if(! empty($identifier)) {
+            if ($identifier !== null && $identifier !== '') {
+                /* A numeric fragment keeps its key even if a whole-document
+                 * reference has already used it.
+                 */
+                if (isset($this->validatedNodes[$identifier]) &&
+                    $this->validatedNodes[$identifier] instanceof DOMDocument) {
+                    $index = $this->nextAvailableValidatedNodeIndex((int) $identifier);
+                    $this->validatedNodes[$index] = $this->validatedNodes[$identifier];
+                }
                 $this->validatedNodes[$identifier] = $dataObject;
+            } elseif (isset($this->validatedNodes[PHP_INT_MAX])) {
+                /* PHP cannot append above the maximum integer key. */
+                $index = $this->nextAvailableValidatedNodeIndex(PHP_INT_MAX);
+                $this->validatedNodes[$index] = $dataObject;
             } else {
                 $this->validatedNodes[] = $dataObject;
             }
@@ -934,8 +1214,8 @@ class XMLSecurityDSig {
         if ($uri = $refNode->getAttribute("URI")) {
             $arUrl = parse_url($uri);
             if (empty($arUrl['path'])) {
-                if ($identifier = $arUrl['fragment']) {
-                    return $identifier;
+                if (! empty($arUrl['fragment'])) {
+                    return $arUrl['fragment'];
                 }
             }
         }
@@ -947,7 +1227,7 @@ class XMLSecurityDSig {
 
         $xpath = $this->getXPathObj();
         $query = "./secdsig:SignedInfo[1]/secdsig:Reference";
-        $nodeset = $xpath->query($query, $this->sigNode);
+        $nodeset = $xpath->query($query, $this->sigNode, false);
         if ($nodeset->length == 0) {
             throw new Exception("Reference nodes not found");
         }
@@ -958,26 +1238,37 @@ class XMLSecurityDSig {
     }
 
     public function validateReference() {
-        $docElem = $this->sigNode->ownerDocument->documentElement;
-        if (! $docElem->isSameNode($this->sigNode)) {
-            $this->sigNode->parentNode->removeChild($this->sigNode);
-        }
-        $xpath = $this->getXPathObj();
-        $query = "./secdsig:SignedInfo[1]/secdsig:Reference";
-        $nodeset = $xpath->query($query, $this->sigNode);
-        if ($nodeset->length == 0) {
-            throw new Exception("Reference nodes not found");
-        }
-
-        /* Initialize/reset the list of validated nodes. */
-        $this->validatedNodes = array();
-
-        foreach ($nodeset AS $refNode) {
-            if (! $this->processRefNode($refNode)) {
-                /* Clear the list of validated nodes. */
-                $this->validatedNodes = null;
-                throw new Exception("Reference validation failed");
+        /* The list of validated nodes is only kept when every Reference is validated. */
+        $this->validatedNodes = null;
+        try {
+            $docElem = $this->sigNode->ownerDocument->documentElement;
+            if (! $docElem->isSameNode($this->sigNode)) {
+                if ($this->sigNode->parentNode != null) {
+                    $this->sigNode->parentNode->removeChild($this->sigNode);
+                }
             }
+            $xpath = $this->getXPathObj();
+            $query = "./secdsig:SignedInfo[1]/secdsig:Reference";
+            $nodeset = $xpath->query($query, $this->sigNode, false);
+            if ($nodeset->length == 0) {
+                throw new Exception("Reference nodes not found");
+            }
+
+            /* Initialize/reset the list of validated nodes. */
+            $this->validatedNodes = array();
+
+            foreach ($nodeset AS $refNode) {
+                if (! $this->processRefNode($refNode)) {
+                    throw new Exception("Reference validation failed");
+                }
+            }
+        } catch (Exception $e) {
+            $this->validatedNodes = null;
+            throw $e;
+        } catch (Throwable $e) {
+            /* PHP 7 Errors (never matched on PHP 5, where Throwable does not exist) */
+            $this->validatedNodes = null;
+            throw $e;
         }
         return true;
     }
@@ -1061,7 +1352,7 @@ class XMLSecurityDSig {
     public function addReference($node, $algorithm, $arTransforms=null, $options=null) {
         if ($xpath = $this->getXPathObj()) {
             $query = "./secdsig:SignedInfo";
-            $nodeset = $xpath->query($query, $this->sigNode);
+            $nodeset = $xpath->query($query, $this->sigNode, false);
             if ($sInfo = $nodeset->item(0)) {
                 $this->addRefInternal($sInfo, $node, $algorithm, $arTransforms, $options);
             }
@@ -1071,7 +1362,7 @@ class XMLSecurityDSig {
     public function addReferenceList($arNodes, $algorithm, $arTransforms=null, $options=null) {
         if ($xpath = $this->getXPathObj()) {
             $query = "./secdsig:SignedInfo";
-            $nodeset = $xpath->query($query, $this->sigNode);
+            $nodeset = $xpath->query($query, $this->sigNode, false);
             if ($sInfo = $nodeset->item(0)) {
                 foreach ($arNodes AS $node) {
                     $this->addRefInternal($sInfo, $node, $algorithm, $arTransforms, $options);
@@ -1100,6 +1391,29 @@ class XMLSecurityDSig {
       return $objNode;
    }
 
+    /**
+     * The algorithm of the SignatureMethod of a Signature, when it has exactly
+     * one SignedInfo with exactly one SignatureMethod.
+     *
+     * @param DOMXPath $xpath
+     * @param DOMNode $node
+     * @return string|null
+     */
+    private function getSignatureAlgorithm($xpath, $node) {
+        /* Compare namespace URIs so in-scope prefix bindings cannot change selection. */
+        $namespace = 'namespace-uri()="' . XMLSecurityDSig::XMLDSIGNS . '"';
+        $signedInfo = $xpath->query('./*[local-name()="SignedInfo" and ' . $namespace . ']', $node);
+        if ($signedInfo->length !== 1) {
+            return null;
+        }
+        $methods = $xpath->query('./*[local-name()="SignatureMethod" and ' . $namespace . ']', $signedInfo->item(0));
+        if ($methods->length !== 1) {
+            return null;
+        }
+        $algorithm = $xpath->evaluate('string(./@Algorithm)', $methods->item(0));
+        return $algorithm === '' ? null : $algorithm;
+    }
+
     public function locateKey($node=null) {
         if (empty($node)) {
             $node = $this->sigNode;
@@ -1109,10 +1423,8 @@ class XMLSecurityDSig {
         }
         if ($doc = $node->ownerDocument) {
             $xpath = new DOMXPath($doc);
-            $xpath->registerNamespace('secdsig', XMLSecurityDSig::XMLDSIGNS);
-            $query = "string(./secdsig:SignedInfo/secdsig:SignatureMethod/@Algorithm)";
-            $algorithm = $xpath->evaluate($query, $node);
-            if ($algorithm) {
+            $algorithm = $this->getSignatureAlgorithm($xpath, $node);
+            if ($algorithm !== null) {
                 try {
                     $objKey = new XMLSecurityKey($algorithm, array('type'=>'public'));
                 } catch (Exception $e) {
@@ -1124,12 +1436,38 @@ class XMLSecurityDSig {
         return null;
     }
 
+    /**
+     * Verifies the signature with the given key, which must have the
+     * algorithm that the SignatureMethod declares.
+     *
+     * Returns:
+     *  Bool when verifying HMAC_SHA1;
+     *  Int otherwise, with following meanings:
+     *    1 on succesful signature verification,
+     *    0 when signature verification failed,
+     *   -1 if an error occurred during processing.
+     *
+     * NOTE: be very careful when checking the int return value, because in
+     * PHP, -1 will be cast to True when in boolean context. Always check the
+     * return value in a strictly typed way, e.g. "$obj->verify(...) === 1".
+     *
+     * @param XMLSecurityKey $objKey
+     * @return bool|int
+     * @throws Exception
+     */
     public function verify($objKey) {
         $doc = $this->sigNode->ownerDocument;
         $xpath = new DOMXPath($doc);
         $xpath->registerNamespace('secdsig', XMLSecurityDSig::XMLDSIGNS);
+        $algorithm = $this->getSignatureAlgorithm($xpath, $this->sigNode);
+        if ($algorithm === null) {
+            throw new Exception('Invalid SignatureMethod declaration');
+        }
+        if ($algorithm !== $objKey->getAlgorithm()) {
+            throw new Exception('SignatureMethod does not match the verification key algorithm');
+        }
         $query = "string(./secdsig:SignatureValue)";
-        $sigValue = $xpath->evaluate($query, $this->sigNode);
+        $sigValue = $xpath->evaluate($query, $this->sigNode, false);
         if (empty($sigValue)) {
             throw new Exception("Unable to locate SignatureValue");
         }
@@ -1149,10 +1487,10 @@ class XMLSecurityDSig {
         }
         if ($xpath = $this->getXPathObj()) {
             $query = "./secdsig:SignedInfo";
-            $nodeset = $xpath->query($query, $this->sigNode);
+            $nodeset = $xpath->query($query, $this->sigNode, false);
             if ($sInfo = $nodeset->item(0)) {
                 $query = "./secdsig:SignatureMethod";
-                $nodeset = $xpath->query($query, $sInfo);
+                $nodeset = $xpath->query($query, $sInfo, false);
                 $sMethod = $nodeset->item(0);
                 $sMethod->setAttribute('Algorithm', $objKey->type);
                 $data = $this->canonicalizeData($sInfo, $this->canonicalMethod);
@@ -1354,14 +1692,14 @@ class XMLSecurityDSig {
         }
 
         $query = "./secdsig:KeyInfo";
-        $nodeset = $xpath->query($query, $parentRef);
+        $nodeset = $xpath->query($query, $parentRef, false);
         $keyInfo = $nodeset->item(0);
         if (! $keyInfo) {
             $inserted = false;
             $keyInfo = $baseDoc->createElementNS(XMLSecurityDSig::XMLDSIGNS, 'ds:KeyInfo');
 
             $query = "./secdsig:Object";
-            $nodeset = $xpath->query($query, $parentRef);
+            $nodeset = $xpath->query($query, $parentRef, false);
             if ($sObject = $nodeset->item(0)) {
                 $sObject->parentNode->insertBefore($keyInfo, $sObject);
                 $inserted = true;
@@ -1399,6 +1737,9 @@ class XMLSecEnc {
     const Content = 'http://www.w3.org/2001/04/xmlenc#Content';
     const URI = 3;
     const XMLENCNS = 'http://www.w3.org/2001/04/xmlenc#';
+
+    /** Maximum depth of EncryptedKey/RetrievalMethod resolution. */
+    const MAX_KEYINFO_DEPTH = 10;
 
     private $encdoc = null;
     private $rawNode = null;
@@ -1536,7 +1877,7 @@ class XMLSecEnc {
         $xPath->registerNamespace('xmlencr', XMLSecEnc::XMLENCNS);
         /* Only handles embedded content right now and not a reference */
         $query = "./xmlencr:CipherData/xmlencr:CipherValue";
-        $nodeset = $xPath->query($query, $this->rawNode);
+        $nodeset = $xPath->query($query, $this->rawNode, false);
         $node = $nodeset->item(0);
 
         if (!$node) {
@@ -1569,8 +1910,17 @@ class XMLSecEnc {
             if ($replace) {
                 switch ($this->type) {
                     case (XMLSecEnc::Element):
+                        if (! is_string($decrypted) || $decrypted === '') {
+                            throw new Exception('Failure decrypting Data');
+                        }
                         $newdoc = new DOMDocument();
-                        $newdoc->loadXML($decrypted);
+                        $newdoc->resolveExternals = false;
+                        $newdoc->substituteEntities = false;
+                        $newdoc->validateOnParse = false;
+                        $parsed = self::parseDecryptedXml($newdoc, 'loadXML', array($decrypted, LIBXML_NONET));
+                        if ($parsed === false || $newdoc->documentElement === null) {
+                            throw new Exception('Failure decrypting Data');
+                        }
                         if ($this->rawNode->nodeType == XML_DOCUMENT_NODE) {
                             return $newdoc;
                         }
@@ -1584,7 +1934,12 @@ class XMLSecEnc {
                             $doc = $this->rawNode->ownerDocument;
                         }
                         $newFrag = $doc->createDocumentFragment();
-                        $newFrag->appendXML($decrypted);
+                        if (is_string($decrypted) && $decrypted !== '') {
+                            $parsed = self::parseDecryptedXml($newFrag, 'appendXML', array($decrypted));
+                            if ($parsed === false) {
+                                throw new Exception('Failure decrypting Data');
+                            }
+                        }
                         $parent = $this->rawNode->parentNode;
                         $parent->replaceChild($newFrag, $this->rawNode);
                         return $parent;
@@ -1597,6 +1952,36 @@ class XMLSecEnc {
         } else {
             throw new Exception("Cannot locate encrypted data");
         }
+    }
+
+    /**
+     * Parses decrypted XML with the external entity loader disabled
+     * (PHP 8 does not load external entities unless it is asked to).
+     *
+     * @param DOMNode $target    The document or fragment that receives the XML
+     * @param string  $method    loadXML or appendXML
+     * @param array   $arguments The arguments of the method
+     * @return bool
+     */
+    private static function parseDecryptedXml($target, $method, $arguments) {
+        if (PHP_VERSION_ID >= 80000) {
+            return call_user_func_array(array($target, $method), $arguments);
+        }
+
+        $previous = libxml_disable_entity_loader(true);
+        try {
+            $result = call_user_func_array(array($target, $method), $arguments);
+        } catch (Exception $e) {
+            libxml_disable_entity_loader($previous);
+            throw $e;
+        } catch (Throwable $e) {
+            /* PHP 7 Errors (never matched on PHP 5, where Throwable does not exist) */
+            libxml_disable_entity_loader($previous);
+            throw $e;
+        }
+        libxml_disable_entity_loader($previous);
+
+        return $result;
     }
 
     public function encryptKey($srcKey, $rawKey, $append=true) {
@@ -1667,7 +2052,7 @@ class XMLSecEnc {
             $xpath = new DOMXPath($doc);
             $xpath->registerNamespace('xmlsecenc', XMLSecEnc::XMLENCNS);
             $query = ".//xmlsecenc:EncryptionMethod";
-            $nodeset = $xpath->query($query, $node);
+            $nodeset = $xpath->query($query, $node, false);
             if ($encmeth = $nodeset->item(0)) {
                    $attrAlgorithm = $encmeth->getAttribute("Algorithm");
                 try {
@@ -1681,9 +2066,13 @@ class XMLSecEnc {
         return null;
     }
 
-    static function staticLocateKeyInfo($objBaseKey=null, $node=null) {
+    static function staticLocateKeyInfo($objBaseKey=null, $node=null, $depth=0) {
         if (empty($node) || (! $node instanceof DOMNode)) {
             return null;
+        }
+        /* The chain of EncryptedKey / RetrievalMethod references that is followed is limited */
+        if ($depth > XMLSecEnc::MAX_KEYINFO_DEPTH) {
+            throw new Exception('EncryptedKey reference chain is too deep');
         }
         $doc = $node->ownerDocument;
         if (!$doc) {
@@ -1694,7 +2083,7 @@ class XMLSecEnc {
         $xpath->registerNamespace('xmlsecenc', XMLSecEnc::XMLENCNS);
         $xpath->registerNamespace('xmlsecdsig', XMLSecurityDSig::XMLDSIGNS);
         $query = "./xmlsecdsig:KeyInfo";
-        $nodeset = $xpath->query($query, $node);
+        $nodeset = $xpath->query($query, $node, false);
         $encmeth = $nodeset->item(0);
         if (!$encmeth) {
             /* No KeyInfo in EncryptedData / EncryptedKey. */
@@ -1738,21 +2127,32 @@ class XMLSecEnc {
                         break;
                     }
                     $uri = $child->getAttribute('URI');
-                    if ($uri[0] !== '#') {
+                    if ($uri === '' || $uri[0] !== '#') {
                         /* URI not a reference - unsupported. */
                         break;
                     }
                     $id = substr($uri, 1);
 
-                    $query = "//xmlsecenc:EncryptedKey[@Id='$id']";
-                    $keyElement = $xpath->query($query)->item(0);
+                    /* The URI fragment is compared, as it is, with the Id of each
+                     * xenc:EncryptedKey of the document: the first one that has it is used.
+                     */
+                    $keyElement = null;
+                    foreach ($doc->getElementsByTagNameNS(XMLSecEnc::XMLENCNS, 'EncryptedKey') as $keyNode) {
+                        if ($keyNode->hasAttribute('Id') && $keyNode->getAttribute('Id') === $id) {
+                            $keyElement = $keyNode;
+                            break;
+                        }
+                    }
                     if (!$keyElement) {
                         throw new Exception("Unable to locate EncryptedKey with @Id='$id'.");
                     }
 
-                    return XMLSecurityKey::fromEncryptedKeyElement($keyElement);
+                    return XMLSecurityKey::fromEncryptedKeyElement($keyElement, $depth + 1);
                 case 'EncryptedKey':
-                    return XMLSecurityKey::fromEncryptedKeyElement($child);
+                    if ($child->namespaceURI !== XMLSecEnc::XMLENCNS) {
+                        break;
+                    }
+                    return XMLSecurityKey::fromEncryptedKeyElement($child, $depth + 1);
                 case 'X509Data':
                     if ($x509certNodes = $child->getElementsByTagName('X509Certificate')) {
                         if ($x509certNodes->length > 0) {
@@ -1773,5 +2173,441 @@ class XMLSecEnc {
             $node = $this->rawNode;
         }
         return XMLSecEnc::staticLocateKeyInfo($objBaseKey, $node);
+    }
+}
+
+
+/**
+ * Compares two byte strings in a time that does not depend on their content.
+ *
+ * @internal
+ */
+final class XMLSecByteComparison {
+    public static function equals($expected, $actual) {
+        if (! is_string($expected) || ! is_string($actual)) {
+            return false;
+        }
+
+        if (function_exists('hash_equals')) {
+            return hash_equals($expected, $actual);
+        }
+
+        if (ini_get('mbstring.func_overload') & 2) {
+            $length = mb_strlen($expected, '8bit');
+            $actualLength = mb_strlen($actual, '8bit');
+        } else {
+            $length = strlen($expected);
+            $actualLength = strlen($actual);
+        }
+        if ($length !== $actualLength) {
+            return false;
+        }
+
+        $difference = 0;
+        for ($i = 0; $i < $length; ++$i) {
+            $difference |= ord($expected[$i]) ^ ord($actual[$i]);
+        }
+        return $difference === 0;
+    }
+}
+
+
+/**
+ * Values written in XPath queries.
+ *
+ * @internal
+ */
+final class XMLSecXPath {
+    /* Attribute names only - no whitespace or XPath operators. */
+    const EXTENDED_ALPHANUMERIC_STRICT = '-\w\d_:\.';
+
+    /**
+     * Quote a string as an XPath 1.0 string literal without changing it.
+     *
+     * A value holding both quote characters is written as a concat() of
+     * literals, so the literal evaluates to exactly the input.
+     *
+     * @param string $value The value to quote.
+     *
+     * @return string The XPath expression for the value.
+     */
+    public static function quoteValue($value) {
+        $value = (string) $value;
+        if (strpos($value, '"') === false) {
+            return '"'.$value.'"';
+        }
+        if (strpos($value, '\'') === false) {
+            return "'".$value."'";
+        }
+        $parts = array();
+        foreach (explode('"', $value) as $i => $piece) {
+            if ($i > 0) {
+                $parts[] = "'\"'";
+            }
+            if ($piece !== '') {
+                $parts[] = '"'.$piece.'"';
+            }
+        }
+        return 'concat('.implode(', ', $parts).')';
+    }
+
+    /**
+     * Filter an attribute name for save inclusion in an XPath query.
+     *
+     * @param string $name The attribute name to filter.
+     * @param mixed $allow The set of characters to allow: a regex character
+     * class content excluding the '#' character (used as delimiter).
+     *
+     * @return string The filtered attribute name.
+     */
+    public static function filterAttrName($name, $allow = self::EXTENDED_ALPHANUMERIC_STRICT) {
+        return (string) preg_replace('#[^'.$allow.']#', '', (string) $name);
+    }
+}
+
+
+/**
+ * Recognizes asymmetric key and certificate structures in HMAC key bytes.
+ *
+ * @internal
+ */
+final class XMLSecHmacKeyMaterial {
+    public static function matches($bytes) {
+        if (! is_string($bytes) || $bytes === '') {
+            return false;
+        }
+
+        return self::hasDerPrefix($bytes)
+            || self::hasBareBase64($bytes)
+            || self::hasPemBody($bytes);
+    }
+
+    /**
+     * Read one definite-length TLV as [tag, content start, content end].
+     */
+    private static function readTlv($bytes, $offset, $limit) {
+        if ($limit - $offset < 2) {
+            return false;
+        }
+
+        $tag = ord($bytes[$offset++]);
+        $length = ord($bytes[$offset++]);
+        if (($tag & 31) === 31) {
+            return false;
+        }
+        if ($length >= 128) {
+            $octets = $length & 127;
+            if ($octets === 0 || $octets > 4 || $octets > $limit - $offset) {
+                return false;
+            }
+            $length = 0;
+            $available = $limit - $offset - $octets;
+            for ($i = 0; $i < $octets; ++$i) {
+                /* Bound each step before shifting, including on 32-bit PHP. */
+                if ($length > ($available >> 8)) {
+                    return false;
+                }
+                $length = ($length << 8) | ord($bytes[$offset++]);
+            }
+        }
+
+        if ($length > $limit - $offset) {
+            return false;
+        }
+        return array($tag, $offset, $offset + $length);
+    }
+
+    private static function readChildren($bytes, $sequence, $max) {
+        $children = array();
+        $offset = $sequence[1];
+        while ($offset < $sequence[2]) {
+            $child = self::readTlv($bytes, $offset, $sequence[2]);
+            if ($child === false || count($children) === $max) {
+                return false;
+            }
+            $children[] = $child;
+            $offset = $child[2];
+        }
+        return $children;
+    }
+
+    private static function hasDerPrefix($bytes) {
+        if ($bytes === '' || $bytes[0] !== "\x30") {
+            return false;
+        }
+        $length = (ini_get('mbstring.func_overload') & 2) ? mb_strlen($bytes, '8bit') : strlen($bytes);
+        $outer = self::readTlv($bytes, 0, $length);
+        if ($outer === false) {
+            return false;
+        }
+
+        $fields = self::readChildren($bytes, $outer, 16);
+        if ($fields === false) {
+            return false;
+        }
+        $count = count($fields);
+        if ($count === 2) {
+            if ($fields[0][0] === 0x30) {
+                return ($fields[1][0] === 0x03 && self::isSpki($bytes, $fields[0], $fields[1]))
+                    || ($fields[1][0] === 0x04 && $fields[1][2] - $fields[1][1] >= 8
+                        && self::isPbeAlgorithm($bytes, $fields[0]));
+            }
+
+            return $fields[0][2] - $fields[0][1] >= 64
+                && self::isPositiveInteger($bytes, $fields[0])
+                && self::isPositiveInteger($bytes, $fields[1]);
+        }
+        if ($count === 3 && $fields[0][0] === 0x30 && $fields[1][0] === 0x30 && $fields[2][0] === 0x03) {
+            return self::isCertificate($bytes, $fields);
+        }
+        if ($count < 3 || $fields[0][0] !== 0x02 || $fields[0][2] - $fields[0][1] !== 1) {
+            return false;
+        }
+        $version = ord($bytes[$fields[0][1]]);
+        if ($version > 1) {
+            return false;
+        }
+        if ($count <= 5 && $fields[2][0] === 0x04 && self::isAlgorithm($bytes, $fields[1])) {
+            return true;
+        }
+        if ($version === 1 && ($count === 3 || $count === 4) && $fields[1][0] === 0x04) {
+            return self::isEcPrivateKey($bytes, $fields);
+        }
+        if ($count === 6 || $count === 9 || ($count === 10 && $fields[9][0] === 0x30)) {
+            $lastInteger = $count === 6 ? 5 : 8;
+            for ($i = 1; $i <= $lastInteger; ++$i) {
+                if ($fields[$i][0] !== 0x02 || $fields[$i][1] === $fields[$i][2]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static function isPositiveInteger($bytes, $field) {
+        if ($field[0] !== 0x02 || $field[1] === $field[2] || (ord($bytes[$field[1]]) & 128)) {
+            return false;
+        }
+
+        return strspn($bytes, "\x00", $field[1], $field[2] - $field[1]) < $field[2] - $field[1];
+    }
+
+    private static function isOid($bytes, $field) {
+        if ($field === false || $field[0] !== 0x06 || $field[1] === $field[2]) {
+            return false;
+        }
+        $newArc = true;
+        for ($offset = $field[1]; $offset < $field[2]; ++$offset) {
+            $octet = ord($bytes[$offset]);
+            if ($newArc && $octet === 128) {
+                return false;
+            }
+            $newArc = ($octet & 128) === 0;
+        }
+        return $newArc;
+    }
+
+    private static function isAlgorithm($bytes, $field) {
+        if ($field[0] !== 0x30) {
+            return false;
+        }
+        $oid = self::readTlv($bytes, $field[1], $field[2]);
+        if (! self::isOid($bytes, $oid)) {
+            return false;
+        }
+
+        return self::hasCompleteChildren($bytes, $oid[2], $field[2]);
+    }
+
+    private static function hasCompleteChildren($bytes, $offset, $limit) {
+        while ($offset < $limit) {
+            $field = self::readTlv($bytes, $offset, $limit);
+            if ($field === false) {
+                return false;
+            }
+            $offset = $field[2];
+        }
+        return true;
+    }
+
+    private static function isSpki($bytes, $algorithm, $bitString) {
+        return $bitString[0] === 0x03 && $bitString[2] - $bitString[1] >= 2
+            && ord($bytes[$bitString[1]]) < 8 && self::isAlgorithm($bytes, $algorithm);
+    }
+
+    private static function isPbeAlgorithm($bytes, $algorithm) {
+        $fields = self::readChildren($bytes, $algorithm, 2);
+        if ($fields === false || count($fields) !== 2 || $fields[0][0] !== 0x06 || $fields[1][0] !== 0x30) {
+            return false;
+        }
+
+        $oid = $fields[0];
+        $length = $oid[2] - $oid[1];
+        if (($length !== 9 && $length !== 10)
+            || substr_compare($bytes, "\x2a\x86\x48\x86\xf7\x0d\x01", $oid[1], 7) !== 0) {
+            return false;
+        }
+
+        $family = ord($bytes[$oid[1] + 7]);
+        $id = ord($bytes[$oid[1] + 8]);
+        if ($length === 9) {
+            /* PKCS#5 PBES1 (including MD2) and PBES2. */
+            return $family === 5 && in_array($id, array(1, 3, 4, 6, 10, 11, 13), true);
+        }
+
+        /* PKCS#12 password-based encryption schemes 1 through 6. */
+        $scheme = ord($bytes[$oid[1] + 9]);
+        return $family === 12 && $id === 1 && $scheme >= 1 && $scheme <= 6;
+    }
+
+    private static function isCertificate($bytes, $fields) {
+        if ($fields[2][2] - $fields[2][1] < 2 || ord($bytes[$fields[2][1]]) >= 8
+            || ! self::isAlgorithm($bytes, $fields[1])) {
+            return false;
+        }
+
+        $tbs = $fields[0];
+        $offset = $tbs[1];
+        if ($offset < $tbs[2] && $bytes[$offset] === "\xa0") {
+            $version = self::readTlv($bytes, $offset, $tbs[2]);
+            if ($version === false) {
+                return false;
+            }
+            $offset = $version[2];
+        }
+        $required = array();
+        foreach (array(0x02, 0x30, 0x30, 0x30, 0x30, 0x30) as $tag) {
+            $field = self::readTlv($bytes, $offset, $tbs[2]);
+            if ($field === false || $field[0] !== $tag) {
+                return false;
+            }
+            $required[] = $field;
+            $offset = $field[2];
+        }
+        $spki = self::readChildren($bytes, $required[5], 2);
+
+        return $required[0][1] !== $required[0][2] && self::isAlgorithm($bytes, $required[1])
+            && $spki !== false && count($spki) === 2 && self::isSpki($bytes, $spki[0], $spki[1])
+            && self::hasCompleteChildren($bytes, $offset, $tbs[2]);
+    }
+
+    private static function isEcPrivateKey($bytes, $fields) {
+        $length = $fields[1][2] - $fields[1][1];
+        if ($length < 16 || $length > 72) {
+            return false;
+        }
+
+        $previousTag = 0x9f;
+        for ($i = 2; $i < count($fields); ++$i) {
+            $field = $fields[$i];
+            if ($field[0] <= $previousTag || $field[0] > 0xa1) {
+                return false;
+            }
+
+            $value = self::readTlv($bytes, $field[1], $field[2]);
+            if ($value === false || $value[2] !== $field[2]) {
+                return false;
+            }
+            if ($field[0] === 0xa0 ? ($value[0] !== 0x06 && $value[0] !== 0x30) : $value[0] !== 0x03) {
+                return false;
+            }
+            $previousTag = $field[0];
+        }
+        return true;
+    }
+
+    private static function stripBase64Whitespace($body) {
+        return str_replace(array(' ', "\t", "\r", "\n"), '', $body);
+    }
+
+    private static function hasBareBase64($bytes) {
+        $body = self::stripBase64Whitespace($bytes);
+        if (! isset($body[15]) || $body[0] !== 'M') {
+            return false;
+        }
+
+        return self::hasDecodedDerPrefix($body);
+    }
+
+    private static function hasDecodedDerPrefix($body) {
+        if ($body === '' || $body[0] !== 'M') {
+            return false;
+        }
+
+        /* Older strict decoders also accept surplus padding and embedded NULs. */
+        $end = strspn($body, 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/');
+        $remainder = $end % 4;
+        if ($remainder === 1) {
+            return false;
+        }
+        if (isset($body[$end])) {
+            $padding = 4 - $remainder;
+            if (($padding !== 1 && $padding !== 2) || isset($body[$end + $padding])
+                || strspn($body, '=', $end) !== $padding) {
+                return false;
+            }
+        }
+
+        $decoded = base64_decode($body, true);
+        return $decoded !== false && self::hasDerPrefix($decoded);
+    }
+
+    private static function hasPemBody($bytes) {
+        $pieces = explode('-----', $bytes);
+        $last = count($pieces) - 1;
+        for ($i = 1; $i + 2 < $last; ++$i) {
+            $end = $i + 2;
+            if (! self::isMarker($pieces, $i, $last, 'BEGIN ', 6)
+                || ! self::isMarker($pieces, $end, $last, 'END ', 4)) {
+                continue;
+            }
+            $opening = explode(' ', $pieces[$i], 2);
+            $closing = explode(' ', $pieces[$end], 2);
+            if ($opening[1] !== $closing[1]) {
+                continue;
+            }
+
+            $body = $pieces[$i + 1];
+            if (isset($body[strcspn($body, ':')])) {
+                $body = self::withoutLeadingHeaders($body);
+            }
+            if (self::hasDecodedDerPrefix(self::stripBase64Whitespace($body))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static function isMarker($pieces, $index, $last, $prefix, $length) {
+        $piece = $pieces[$index];
+        $next = $pieces[$index + 1];
+
+        return strncmp($piece, $prefix, $length) === 0
+            && ! isset($piece[strcspn($piece, "\r\n")])
+            && ($index === 1 || $pieces[$index - 1] !== '')
+            && ($index + 1 === $last || $next !== '')
+            && ($next === '' || $next[0] !== '-');
+    }
+
+    private static function withoutLeadingHeaders($body) {
+        $lines = explode("\n", str_replace(array("\r\n", "\r"), "\n", $body));
+        $started = false;
+        foreach ($lines as $index => $line) {
+            $indent = strspn($line, " \t");
+            if (! isset($line[$indent])) {
+                if ($started) {
+                    return implode("\n", array_slice($lines, $index + 1));
+                }
+                continue;
+            }
+
+            if (isset($line[strcspn($line, ':')])) {
+                $started = true;
+            } elseif (! $started || $indent === 0) {
+                break;
+            }
+        }
+        return $body;
     }
 }

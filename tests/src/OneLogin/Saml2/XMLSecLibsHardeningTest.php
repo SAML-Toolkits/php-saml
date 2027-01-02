@@ -72,10 +72,11 @@ class OneLogin_Saml2_XMLSecLibsHardeningTest extends PHPUnit_Framework_TestCase
     }
 
     /**
-     * GHSA-m5mw-mr39-66vp, GHSA-w5f2-cpgp-pg76 and GHSA-cw72-f8pq-h4pg: the
-     * SignatureMethod is switched to hmac-sha1 and the HMAC is computed with the
-     * public certificate of the IdP (PEM and DER) as secret. Only RSA signature
-     * algorithms are accepted, so the HMAC code of xmlseclibs is never reached.
+     * GHSA-m5mw-mr39-66vp, GHSA-w5f2-cpgp-pg76, GHSA-cw72-f8pq-h4pg and
+     * GHSA-mwcm-wf7h-hmgq: the SignatureMethod is switched to hmac-sha1 and the
+     * HMAC is computed with the public certificate of the IdP (PEM and DER) or
+     * with an empty string as secret. Only RSA signature algorithms are accepted,
+     * so the HMAC code of xmlseclibs is never reached.
      *
      * @covers OneLogin_Saml2_Utils::validateSign
      * @covers OneLogin_Saml2_Response::isValid
@@ -86,6 +87,7 @@ class OneLogin_Saml2_XMLSecLibsHardeningTest extends PHPUnit_Framework_TestCase
         $secrets = array(
             'PEM' => OneLogin_Saml2_Utils::formatCert($cert),
             'DER' => base64_decode($cert),
+            'empty' => '',
         );
 
         foreach ($secrets as $secret) {
@@ -124,14 +126,16 @@ class OneLogin_Saml2_XMLSecLibsHardeningTest extends PHPUnit_Framework_TestCase
                 'SigAlg' => XMLSecurityKey::HMAC_SHA1,
             );
             $signedQuery = 'SAMLRequest='.urlencode($getData['SAMLRequest']).'&RelayState='.urlencode($getData['RelayState']).'&SigAlg='.urlencode($getData['SigAlg']);
-            $getData['Signature'] = base64_encode(hash_hmac('sha1', $signedQuery, OneLogin_Saml2_Utils::formatCert($cert), true));
+            foreach (array(OneLogin_Saml2_Utils::formatCert($cert), '') as $secret) {
+                $getData['Signature'] = base64_encode(hash_hmac('sha1', $signedQuery, $secret, true));
 
-            try {
-                OneLogin_Saml2_Utils::validateBinarySign('SAMLRequest', $getData, $idpData);
-                $this->fail('OneLogin_Saml2_ValidationError was not raised');
-            } catch (OneLogin_Saml2_ValidationError $e) {
-                $this->assertEquals('Invalid signAlg in the received Logout Request', $e->getMessage());
-                $this->assertEquals(OneLogin_Saml2_ValidationError::INVALID_SIGNATURE, $e->getCode());
+                try {
+                    OneLogin_Saml2_Utils::validateBinarySign('SAMLRequest', $getData, $idpData);
+                    $this->fail('OneLogin_Saml2_ValidationError was not raised');
+                } catch (OneLogin_Saml2_ValidationError $e) {
+                    $this->assertEquals('Invalid signAlg in the received Logout Request', $e->getMessage());
+                    $this->assertEquals(OneLogin_Saml2_ValidationError::INVALID_SIGNATURE, $e->getCode());
+                }
             }
         }
     }
@@ -235,14 +239,65 @@ class OneLogin_Saml2_XMLSecLibsHardeningTest extends PHPUnit_Framework_TestCase
             str_replace('<ds:DigestValue>', '<ds:DigestValue>AAAA</ds:DigestValue><ds:DigestValue>', $signed),
             'Invalid Reference structure in the Signature'
         );
+        // Rejected by xmlseclibs, that requires one SignatureMethod
         $this->assertSignatureRejected(
             str_replace($signatureMethod, $signatureMethod.'<ds:SignatureMethod Algorithm="'.XMLSecurityKey::HMAC_SHA1.'"/>', $signed),
-            'Unsupported signing algorithm.'
+            'We have no idea about the key'
         );
         $this->assertSignatureRejected(
             str_replace($canonicalizationMethod, '<ds:CanonicalizationMethod Algorithm="http://www.w3.org/2006/12/xml-c14n11"/>', $signed),
             'Unsupported CanonicalizationMethod in the Signature'
         );
+    }
+
+    /**
+     * The elements of a Signature are those of the XML Signature namespace,
+     * whatever prefix they have. A Signature, its SignedInfo, its Reference
+     * and its Transforms only contain elements of that namespace.
+     *
+     * @covers OneLogin_Saml2_Utils::validateSign
+     * @covers OneLogin_Saml2_Utils::validateSignatureStructure
+     */
+    public function testSignatureElementsAreIdentifiedByTheirNamespace()
+    {
+        $cert = $this->getSettings()->getSPcert();
+        foreach (array('ds', 'dsig', '') as $prefix) {
+            $this->assertTrue(OneLogin_Saml2_Utils::validateSign($this->getSignedXmlWithPrefix($prefix), $cert), 'prefix "'.$prefix.'"');
+        }
+
+        $signed = $this->getSignedResponse();
+        $cases = array(
+            'Signature' => array('<ds:SignedInfo>', '<o:Other xmlns:o="urn:other"/><ds:SignedInfo>', 'Invalid Signature structure'),
+            'SignedInfo' => array('<ds:Reference ', '<o:Reference xmlns:o="urn:other" URI=""/><ds:Reference ', 'Invalid Signature structure'),
+            'Reference' => array('<ds:DigestMethod ', '<o:DigestValue xmlns:o="urn:other">AAAA</o:DigestValue><ds:DigestMethod ', 'Invalid Reference structure in the Signature'),
+            'Transforms' => array('<ds:Transforms>', '<ds:Transforms><o:Transform xmlns:o="urn:other" Algorithm="'.XMLSecurityDSig::EXC_C14N.'"/>', 'Invalid Reference structure in the Signature'),
+        );
+        foreach ($cases as $name => $case) {
+            $this->assertContains($case[0], $signed, $name);
+            $this->assertSignatureRejected(preg_replace('#'.preg_quote($case[0], '#').'#', $case[1], $signed, 1), $case[2]);
+        }
+
+        // The same with a Signature that uses another prefix, in a document where "ds" is the prefix of another namespace
+        $signed = $this->getSignedXmlWithPrefix('dsig');
+        $other = '<ds:SignedInfo><ds:Reference URI=""/></ds:SignedInfo><ds:SignatureValue/>';
+        $xml = str_replace('<dsig:SignedInfo>', $other.'<dsig:SignedInfo>', preg_replace('#<dsig:Signature #', '<dsig:Signature xmlns:ds="urn:other" ', $signed, 1));
+        $this->assertContains('xmlns:ds="urn:other"', $xml);
+        try {
+            OneLogin_Saml2_Utils::validateSign($xml, $cert);
+            $this->fail('Exception was not raised');
+        } catch (Exception $e) {
+            $this->assertEquals('Invalid Signature structure', $e->getMessage());
+        }
+
+        // The Signature itself is an element of that namespace
+        $dom = new DOMDocument();
+        $dom->loadXML(str_replace(OneLogin_Saml2_Constants::NS_DS, 'urn:other', $signed));
+        try {
+            OneLogin_Saml2_Utils::validateSignatureStructure($dom->documentElement->lastChild);
+            $this->fail('Exception was not raised');
+        } catch (Exception $e) {
+            $this->assertEquals('Invalid Signature structure', $e->getMessage());
+        }
     }
 
     /**
@@ -302,6 +357,48 @@ class OneLogin_Saml2_XMLSecLibsHardeningTest extends PHPUnit_Framework_TestCase
         } catch (OneLogin_Saml2_ValidationError $e) {
             $this->assertEquals(OneLogin_Saml2_Utils::RSA15_KEY_TRANSPORT_NOT_ALLOWED_MESSAGE, $e->getMessage());
             $this->assertEquals(OneLogin_Saml2_ValidationError::ENCRYPTION_ALGORITHM_NOT_ALLOWED, $e->getCode());
+        }
+    }
+
+    /**
+     * The EncryptionMethod of an EncryptedData and of an EncryptedKey is the
+     * element of the XML Encryption namespace, whatever prefix it has: the
+     * one that is checked is the one that xmlseclibs uses.
+     *
+     * @covers OneLogin_Saml2_Utils::validateEncryptedDataStructure
+     * @covers OneLogin_Saml2_Utils::decryptElement
+     */
+    public function testEncryptionMethodIsIdentifiedByItsNamespace()
+    {
+        $nameId = '<saml:NameID xmlns:saml="'.OneLogin_Saml2_Constants::NS_SAML.'">someone@example.com</saml:NameID>';
+        $otherMethod = '<xenc:EncryptionMethod Algorithm="'.XMLSecurityKey::RSA_OAEP_MGF1P.'"/>';
+
+        foreach (array(XMLSecurityKey::RSA_OAEP_MGF1P, XMLSecurityKey::RSA_1_5) as $keyAlgorithm) {
+            list($data, $key) = $this->encryptForSP($nameId, XMLSecurityKey::AES128_CBC, $keyAlgorithm);
+            $xml = $this->buildEncryptedData(XMLSecurityKey::AES128_CBC, $this->buildEncryptedKey($keyAlgorithm, $key), $data);
+
+            // The elements use the prefix "e"; in the EncryptedKey, "xenc" is the prefix of another namespace
+            $xml = preg_replace('#<(/?)xenc:#', '<$1e:', $xml);
+            $xml = str_replace('xmlns:xenc="'.OneLogin_Saml2_Constants::NS_XENC.'"', 'xmlns:e="'.OneLogin_Saml2_Constants::NS_XENC.'"', $xml);
+            $xml = preg_replace('#<e:EncryptedKey #', '<e:EncryptedKey xmlns:xenc="urn:other" ', $xml, 1);
+            $xml = str_replace('</e:EncryptedKey>', $otherMethod.'</e:EncryptedKey>', $xml);
+            $this->assertContains($otherMethod.'</e:EncryptedKey>', $xml);
+
+            $dom = new DOMDocument();
+            $dom->loadXML($xml);
+
+            $decrypted = OneLogin_Saml2_Utils::decryptElement($dom->documentElement, $this->getSPKey());
+            $this->assertEquals('someone@example.com', $decrypted->textContent, $keyAlgorithm);
+
+            try {
+                $decrypted = OneLogin_Saml2_Utils::decryptElement($dom->documentElement, $this->getSPKey(), true, false);
+                $this->assertSame(XMLSecurityKey::RSA_OAEP_MGF1P, $keyAlgorithm);
+                $this->assertEquals('someone@example.com', $decrypted->textContent);
+            } catch (OneLogin_Saml2_ValidationError $e) {
+                $this->assertSame(XMLSecurityKey::RSA_1_5, $keyAlgorithm);
+                $this->assertEquals(OneLogin_Saml2_Utils::RSA15_KEY_TRANSPORT_NOT_ALLOWED_MESSAGE, $e->getMessage());
+                $this->assertEquals(OneLogin_Saml2_ValidationError::ENCRYPTION_ALGORITHM_NOT_ALLOWED, $e->getCode());
+            }
         }
     }
 
@@ -1011,6 +1108,40 @@ class OneLogin_Saml2_XMLSecLibsHardeningTest extends PHPUnit_Framework_TestCase
         $dsig->sign($key);
         $dsig->add509Cert($this->getSettings()->getSPcert());
         $dsig->insertSignature($parent, $beforeNode);
+    }
+
+    /**
+     * @param string $prefix Prefix of the elements of the Signature (without prefix if empty)
+     *
+     * @return string XML document with an enveloped Signature of the SP (rsa-sha256, exc-c14n)
+     */
+    private function getSignedXmlWithPrefix($prefix)
+    {
+        $content = '<Item>value</Item>';
+        $dom = new DOMDocument();
+        $dom->loadXML('<Root ID="root-1">'.$content.'</Root>');
+        $digest = base64_encode(hash('sha256', $dom->documentElement->C14N(true, false), true));
+
+        $p = $prefix === '' ? '' : $prefix.':';
+        $declaration = ($prefix === '' ? 'xmlns' : 'xmlns:'.$prefix).'="'.OneLogin_Saml2_Constants::NS_DS.'"';
+        $signature = '<'.$p.'Signature '.$declaration.'><'.$p.'SignedInfo>'
+            .'<'.$p.'CanonicalizationMethod Algorithm="'.XMLSecurityDSig::EXC_C14N.'"/>'
+            .'<'.$p.'SignatureMethod Algorithm="'.XMLSecurityKey::RSA_SHA256.'"/>'
+            .'<'.$p.'Reference URI="#root-1"><'.$p.'Transforms>'
+            .'<'.$p.'Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/>'
+            .'<'.$p.'Transform Algorithm="'.XMLSecurityDSig::EXC_C14N.'"/>'
+            .'</'.$p.'Transforms><'.$p.'DigestMethod Algorithm="'.XMLSecurityDSig::SHA256.'"/>'
+            .'<'.$p.'DigestValue>'.$digest.'</'.$p.'DigestValue></'.$p.'Reference></'.$p.'SignedInfo>'
+            .'<'.$p.'SignatureValue>-</'.$p.'SignatureValue></'.$p.'Signature>';
+
+        $dom = new DOMDocument();
+        $dom->loadXML('<Root ID="root-1">'.$content.$signature.'</Root>');
+        $signedInfo = $dom->getElementsByTagNameNS(OneLogin_Saml2_Constants::NS_DS, 'SignedInfo')->item(0);
+        $key = openssl_pkey_get_private($this->getSettings()->getSPkey());
+        openssl_sign($signedInfo->C14N(true, false), $signatureValue, $key, 'SHA256');
+        $dom->getElementsByTagNameNS(OneLogin_Saml2_Constants::NS_DS, 'SignatureValue')->item(0)->nodeValue = base64_encode($signatureValue);
+
+        return $dom->saveXML($dom->documentElement);
     }
 
     /**

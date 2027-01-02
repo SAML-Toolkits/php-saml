@@ -82,6 +82,8 @@ class OneLogin_Saml_XmlSec
         }
 
         $objXMLSecDSig = new XMLSecurityDSig();
+        // SAML does not use XPath Transforms: xmlseclibs is told not to process them
+        $objXMLSecDSig->allowXPathTransforms = false;
 
         $objDSig = $objXMLSecDSig->locateSignature($this->_document);
         if (!$objDSig) {
