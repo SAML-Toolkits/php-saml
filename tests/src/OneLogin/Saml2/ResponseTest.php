@@ -2048,11 +2048,68 @@ class ResponseTest extends \PHPUnit\Framework\TestCase
         $keyInfo->parentNode->removeChild($keyInfo);
 
         $response = new Response($this->_settings, $this->buildResponseWithEncryptedAssertion($encryptedId->saveXML($encryptedId->documentElement)));
-        $this->assertFalse($response->isValid());
-        $this->assertFalse($response->encrypted);
-        $this->assertInstanceOf(ValidationError::class, $response->getErrorException());
-        $this->assertSame(ValidationError::DECRYPTION_FAILED, $response->getErrorException()->getCode());
-        $this->assertSame('Failure decrypting Data', $response->getError());
+        // Not decrypted while constructing the Response, before the signature validation, but by getNameId
+        $this->assertTrue($response->encrypted);
+        try {
+            $response->getNameId();
+            $this->fail('Exception was not raised');
+        } catch (ValidationError $e) {
+            $this->assertSame(ValidationError::DECRYPTION_FAILED, $e->getCode());
+            $this->assertSame('Failure decrypting Data', $e->getMessage());
+        }
+    }
+
+    /**
+     * The EncryptedID is decrypted once, whatever the number of calls to isValid and to the
+     * NameID getters: the private key of the SP is read each time something is decrypted
+     *
+     * @covers OneLogin\Saml2\Response::getNameIdData
+     */
+    public function testEncryptedNameIdIsDecryptedOnce()
+    {
+        $settingsDir = TEST_ROOT .'/settings/';
+        include $settingsDir.'settings1.php';
+
+        $settingsInfo = $this->createLegacyEncryptionSettingsInfo($settingsInfo);
+        $spKey = $this->_legacySettings->getSPkey();
+
+        // EncryptedID in a not encrypted Assertion
+        $settings = $this->getMockBuilder(Settings::class)
+            ->setConstructorArgs(array($settingsInfo))
+            ->onlyMethods(array('getSPkey'))
+            ->getMock();
+        $settings->expects($this->once())->method('getSPkey')->willReturn($spKey);
+
+        $xml = file_get_contents(TEST_ROOT . '/data/responses/response_encrypted_nameid.xml.base64');
+        $response = new Response($settings, $xml);
+        $nameIdData = $response->getNameIdData();
+        $this->assertSame('2de11defd199f8d5bb63f9b7deb265ba5c675c10', $nameIdData['Value']);
+        $this->assertSame($nameIdData, $response->getNameIdData());
+        $this->assertSame($nameIdData['Value'], $response->getNameId());
+        $this->assertSame('urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified', $response->getNameIdFormat());
+        $this->assertSame($nameIdData['SPNameQualifier'], $response->getNameIdSPNameQualifier());
+
+        // EncryptedID in an EncryptedAssertion: the Assertion, and then the EncryptedID
+        $settings = $this->getMockBuilder(Settings::class)
+            ->setConstructorArgs(array($settingsInfo))
+            ->onlyMethods(array('getSPkey'))
+            ->getMock();
+        $settings->expects($this->exactly(3))->method('getSPkey')->willReturn($spKey);
+
+        $response = new Response($settings, $this->buildResponseWithEncryptedAssertion($this->buildEncryptedNameId()));
+        $this->assertTrue($response->encrypted);
+        $response->isValid();
+        $this->assertSame('ONELOGIN_9c86c4542ab9d6fce07f2f7fd335287b9b3cdf69', $response->getNameId());
+        $this->assertSame('ONELOGIN_9c86c4542ab9d6fce07f2f7fd335287b9b3cdf69', $response->getNameId());
+        $this->assertSame(array('Value' => 'ONELOGIN_9c86c4542ab9d6fce07f2f7fd335287b9b3cdf69'), $response->getNameIdData());
+
+        // The EncryptedID of another document is decrypted as well
+        $otherNameId = '<saml:NameID xmlns:saml="' . Constants::NS_SAML . '">another-nameid</saml:NameID>';
+        $otherEncryptedId = '<saml:EncryptedID xmlns:saml="' . Constants::NS_SAML . '">' . $this->encryptForSP($otherNameId) . '</saml:EncryptedID>';
+        $other = new Response($this->_settings, $this->buildResponseWithEncryptedAssertion($otherEncryptedId));
+        $response->decryptedDocument = $other->decryptedDocument;
+        $this->assertSame('another-nameid', $response->getNameId());
+        $this->assertSame('another-nameid', $response->getNameId());
     }
 
     public function testCanGetEncryptedNameIdInEncryptedAssertion()
@@ -2107,6 +2164,28 @@ class ResponseTest extends \PHPUnit\Framework\TestCase
         $this->assertSame(ValidationError::ENCRYPTION_ALGORITHM_NOT_ALLOWED, $error->getCode());
         $this->assertStringContainsString($expectedMessage, $error->getMessage());
         $this->assertStringContainsString("Enable the $setting security setting", $error->getMessage());
+    }
+
+    /**
+     * Asserts that the EncryptedAssertion of the Response is decrypted, but not the EncryptedID in its
+     * Subject, because of an encryption algorithm not allowed by the settings. The EncryptedID is only
+     * decrypted after the signatures are validated, so getNameId reports it
+     *
+     * @param Response $response
+     * @param string   $expectedMessage
+     * @param string   $setting         The setting that allows the algorithm
+     */
+    private function assertRejectedEncryptedIdAlgorithm(Response $response, $expectedMessage, $setting)
+    {
+        $this->assertTrue($response->encrypted);
+        try {
+            $response->getNameId();
+            $this->fail('Exception was not raised');
+        } catch (ValidationError $e) {
+            $this->assertSame(ValidationError::ENCRYPTION_ALGORITHM_NOT_ALLOWED, $e->getCode());
+            $this->assertStringContainsString($expectedMessage, $e->getMessage());
+            $this->assertStringContainsString("Enable the $setting security setting", $e->getMessage());
+        }
     }
 
     /**
@@ -2236,10 +2315,10 @@ class ResponseTest extends \PHPUnit\Framework\TestCase
             $this->assertSame('subject-nameid', $response->getNameId(), $dataAlgorithm . ' ' . $keyAlgorithm);
 
             if ($keyAlgorithm === XMLSecurityKey::RSA_1_5) {
-                $this->assertRejectedEncryptionAlgorithm(new Response($this->_settings, $xml), 'RSA-1.5 key transport is disabled', 'allowRSA15KeyTransport');
+                $this->assertRejectedEncryptedIdAlgorithm(new Response($this->_settings, $xml), 'RSA-1.5 key transport is disabled', 'allowRSA15KeyTransport');
             }
             if ($dataAlgorithm === XMLSecurityKey::AES128_CBC) {
-                $this->assertRejectedEncryptionAlgorithm(new Response($withoutCBC, $xml), 'Data encryption algorithm is not allowed', 'allowCBCEncryption');
+                $this->assertRejectedEncryptedIdAlgorithm(new Response($withoutCBC, $xml), 'Data encryption algorithm is not allowed', 'allowCBCEncryption');
             }
         }
     }
@@ -2321,13 +2400,18 @@ class ResponseTest extends \PHPUnit\Framework\TestCase
         $response = new Response($this->_legacySettings, $rsa15Xml);
         $this->assertEquals('ONELOGIN_9c86c4542ab9d6fce07f2f7fd335287b9b3cdf69', $response->getNameId());
 
-        $this->assertRejectedEncryptionAlgorithm(new Response($this->_settings, $rsa15Xml), 'RSA-1.5 key transport is disabled', 'allowRSA15KeyTransport');
+        $this->assertRejectedEncryptedIdAlgorithm(new Response($this->_settings, $rsa15Xml), 'RSA-1.5 key transport is disabled', 'allowRSA15KeyTransport');
 
-        // Decrypted while constructing the Response, before any signature validation; reported by isValid
+        // Not decrypted while constructing the Response, before the signature validation, but by getNameId
         $response = new Response($this->_settings, $this->buildResponseWithEncryptedAssertion($this->buildEncryptedNameId(XMLSecurityKey::RSA_OAEP_MGF1P, random_bytes(32))));
-        $this->assertFalse($response->encrypted);
-        $this->assertFalse($response->isValid());
-        $this->assertEquals('Failure decrypting Data', $response->getError());
+        $this->assertTrue($response->encrypted);
+        try {
+            $response->getNameId();
+            $this->fail('Exception was not raised');
+        } catch (ValidationError $e) {
+            $this->assertSame(ValidationError::DECRYPTION_FAILED, $e->getCode());
+            $this->assertEquals('Failure decrypting Data', $e->getMessage());
+        }
     }
 
     /**

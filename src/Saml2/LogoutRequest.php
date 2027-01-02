@@ -228,6 +228,13 @@ LOGOUTREQUEST;
             $dom = Utils::loadXML($dom, $request);
         }
 
+        if (false === $dom) {
+            throw new Error(
+                "LogoutRequest could not be processed",
+                Error::SAML_LOGOUTREQUEST_INVALID
+            );
+        }
+
         $encryptedEntries = Utils::query($dom, '/samlp:LogoutRequest/saml:EncryptedID');
 
         if ($encryptedEntries->length == 1) {
@@ -307,6 +314,13 @@ LOGOUTREQUEST;
             $dom = Utils::loadXML($dom, $request);
         }
 
+        if (false === $dom) {
+            throw new Error(
+                "LogoutRequest could not be processed",
+                Error::SAML_LOGOUTREQUEST_INVALID
+            );
+        }
+
         $issuer = null;
         $issuerNodes = Utils::query($dom, '/samlp:LogoutRequest/saml:Issuer');
         if ($issuerNodes->length == 1) {
@@ -334,6 +348,13 @@ LOGOUTREQUEST;
         } else {
             $dom = new DOMDocument();
             $dom = Utils::loadXML($dom, $request);
+        }
+
+        if (false === $dom) {
+            throw new Error(
+                "LogoutRequest could not be processed",
+                Error::SAML_LOGOUTREQUEST_INVALID
+            );
         }
 
         $sessionIndexes = array();

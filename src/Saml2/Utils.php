@@ -100,7 +100,14 @@ class Utils
         assert($dom instanceof DOMDocument);
         assert(is_string($xml));
 
-        $res = $dom->loadXML($xml, LIBXML_NONET);
+        // A malformed document is reported by the return value, not by a PHP warning
+        $useInternalErrors = libxml_use_internal_errors(true);
+        try {
+            $res = $dom->loadXML($xml, LIBXML_NONET);
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($useInternalErrors);
+        }
 
         foreach ($dom->childNodes as $child) {
             if ($child->nodeType === XML_DOCUMENT_TYPE_NODE) {
@@ -137,38 +144,42 @@ class Utils
         assert(is_string($schema));
 
         libxml_clear_errors();
-        libxml_use_internal_errors(true);
-
-        if ($xml instanceof DOMDocument) {
-            $dom = $xml;
-        } else {
-            $dom = new DOMDocument();
-            $dom = self::loadXML($dom, $xml);
-            if (!$dom) {
-                return 'unloaded_xml';
-            }
-        }
-
-        if (isset($schemaPath)) {
-            $schemaFile = $schemaPath . $schema;
-        } else {
-            $schemaFile = __DIR__ . '/schemas/' . $schema;
-        }
-
-        $res = $dom->schemaValidate($schemaFile);
-        if (!$res) {
-            $xmlErrors = libxml_get_errors();
-            syslog(LOG_INFO, 'Error validating the metadata: '.var_export($xmlErrors, true));
-
-            if ($debug) {
-                foreach ($xmlErrors as $error) {
-                    echo htmlentities($error->message)."\n";
+        // Restored afterwards, so the error handling of the application is not changed
+        $useInternalErrors = libxml_use_internal_errors(true);
+        try {
+            if ($xml instanceof DOMDocument) {
+                $dom = $xml;
+            } else {
+                $dom = new DOMDocument();
+                $dom = self::loadXML($dom, $xml);
+                if (!$dom) {
+                    return 'unloaded_xml';
                 }
             }
-            return 'invalid_xml';
-        }
 
-        return $dom;
+            if (isset($schemaPath)) {
+                $schemaFile = $schemaPath . $schema;
+            } else {
+                $schemaFile = __DIR__ . '/schemas/' . $schema;
+            }
+
+            $res = $dom->schemaValidate($schemaFile);
+            if (!$res) {
+                $xmlErrors = libxml_get_errors();
+                syslog(LOG_INFO, 'Error validating the metadata: '.var_export($xmlErrors, true));
+
+                if ($debug) {
+                    foreach ($xmlErrors as $error) {
+                        echo htmlentities($error->message)."\n";
+                    }
+                }
+                return 'invalid_xml';
+            }
+
+            return $dom;
+        } finally {
+            libxml_use_internal_errors($useInternalErrors);
+        }
     }
 
     /**

@@ -92,6 +92,20 @@ class Response
     private $_responseSignatureValidated = false;
 
     /**
+     * The NameID decrypted from the EncryptedID of the assertion, kept so it is decrypted only once
+     *
+     * @var \DOMElement|null
+     */
+    private $_decryptedNameId;
+
+    /**
+     * The EncryptedData that $_decryptedNameId was decrypted from
+     *
+     * @var \DOMElement|null
+     */
+    private $_decryptedNameIdSource;
+
+    /**
      * NotOnOrAfter value of a valid SubjectConfirmationData node
      *
      * @var int
@@ -712,24 +726,20 @@ class Response
         if ($encryptedIdDataEntries->length == 1) {
             $encryptedData = $encryptedIdDataEntries->item(0);
 
-            $pem = $this->_settings->getSPkey();
+            // isValid and the NameID getters call this method: the same EncryptedData is decrypted once
+            if ($this->_decryptedNameIdSource === null || !$this->_decryptedNameIdSource->isSameNode($encryptedData)) {
+                $pem = $this->_settings->getSPkey();
 
-            if (empty($pem)) {
-                throw new Error(
-                    "No private key available, check settings",
-                    Error::PRIVATE_KEY_NOT_FOUND
-                );
+                if (empty($pem)) {
+                    throw new Error(
+                        "No private key available, check settings",
+                        Error::PRIVATE_KEY_NOT_FOUND
+                    );
+                }
+                $this->_decryptedNameId = $this->decryptNameId($encryptedData, $pem);
+                $this->_decryptedNameIdSource = $encryptedData;
             }
-            $seckey = new XMLSecurityKey(XMLSecurityKey::RSA_1_5, array('type' => 'private'));
-            $seckey->loadKey($pem);
-
-            $security = $this->_settings->getSecurityData();
-            $nameId = Utils::decryptElement(
-                $encryptedData,
-                $seckey,
-                allowRSA15KeyTransport: $security['allowRSA15KeyTransport'],
-                allowCBCEncryption: $security['allowCBCEncryption']
-            );
+            $nameId = $this->_decryptedNameId;
 
         } else {
             $entries = $this->_queryAssertion('/saml:Subject/saml:NameID');
@@ -1296,14 +1306,10 @@ class Response
             libxml_use_internal_errors($useInternalErrors);
         }
 
-        // check if the Subject of the decrypted assertion contains an encryptedID
-        $encryptedData = Utils::query($decrypted, '/saml:Assertion/saml:Subject/saml:EncryptedID/xenc:EncryptedData')->item(0);
-
-        if ($encryptedData) {
-            // decrypt the encryptedID
+        // An EncryptedID in the Subject of the decrypted assertion is not decrypted here: that would change
+        // the signed content of the assertion. It is decrypted once the signature is validated (getNameIdData)
+        if (Utils::query($decrypted, '/saml:Assertion/saml:Subject/saml:EncryptedID/xenc:EncryptedData')->length > 0) {
             $this->encryptedNameId = true;
-            $nameId = $this->decryptNameId($encryptedData, $pem);
-            Utils::treeCopyReplace($encryptedData->parentNode, $nameId);
         }
 
         if ($encData->parentNode instanceof DOMDocument) {
@@ -1440,7 +1446,8 @@ class Response
     }
 
     /**
-     * Returns the SAML Response document (If contains an encrypted assertion, decrypts it)
+     * Returns the SAML Response document (If contains an encrypted assertion, decrypts it.
+     * An EncryptedID in its Subject is kept encrypted)
      *
      * @return DomDocument SAML Response
      */
