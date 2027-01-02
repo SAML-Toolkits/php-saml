@@ -2048,11 +2048,68 @@ class ResponseTest extends \PHPUnit\Framework\TestCase
         $keyInfo->parentNode->removeChild($keyInfo);
 
         $response = new Response($this->_settings, $this->buildResponseWithEncryptedAssertion($encryptedId->saveXML($encryptedId->documentElement)));
-        $this->assertFalse($response->isValid());
-        $this->assertFalse($response->encrypted);
-        $this->assertInstanceOf(ValidationError::class, $response->getErrorException());
-        $this->assertSame(ValidationError::DECRYPTION_FAILED, $response->getErrorException()->getCode());
-        $this->assertSame('Failure decrypting Data', $response->getError());
+        // Not decrypted while constructing the Response, before the signature validation, but by getNameId
+        $this->assertTrue($response->encrypted);
+        try {
+            $response->getNameId();
+            $this->fail('Exception was not raised');
+        } catch (ValidationError $e) {
+            $this->assertSame(ValidationError::DECRYPTION_FAILED, $e->getCode());
+            $this->assertSame('Failure decrypting Data', $e->getMessage());
+        }
+    }
+
+    /**
+     * The EncryptedID is decrypted once, whatever the number of calls to isValid and to the
+     * NameID getters: the private key of the SP is read each time something is decrypted
+     *
+     * @covers OneLogin\Saml2\Response::getNameIdData
+     */
+    public function testEncryptedNameIdIsDecryptedOnce()
+    {
+        $settingsDir = TEST_ROOT .'/settings/';
+        include $settingsDir.'settings1.php';
+
+        $settingsInfo = $this->createLegacyEncryptionSettingsInfo($settingsInfo);
+        $spKey = $this->_legacySettings->getSPkey();
+
+        // EncryptedID in a not encrypted Assertion
+        $settings = $this->getMockBuilder(Settings::class)
+            ->setConstructorArgs(array($settingsInfo))
+            ->onlyMethods(array('getSPkey'))
+            ->getMock();
+        $settings->expects($this->once())->method('getSPkey')->willReturn($spKey);
+
+        $xml = file_get_contents(TEST_ROOT . '/data/responses/response_encrypted_nameid.xml.base64');
+        $response = new Response($settings, $xml);
+        $nameIdData = $response->getNameIdData();
+        $this->assertSame('2de11defd199f8d5bb63f9b7deb265ba5c675c10', $nameIdData['Value']);
+        $this->assertSame($nameIdData, $response->getNameIdData());
+        $this->assertSame($nameIdData['Value'], $response->getNameId());
+        $this->assertSame('urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified', $response->getNameIdFormat());
+        $this->assertSame($nameIdData['SPNameQualifier'], $response->getNameIdSPNameQualifier());
+
+        // EncryptedID in an EncryptedAssertion: the Assertion, and then the EncryptedID
+        $settings = $this->getMockBuilder(Settings::class)
+            ->setConstructorArgs(array($settingsInfo))
+            ->onlyMethods(array('getSPkey'))
+            ->getMock();
+        $settings->expects($this->exactly(3))->method('getSPkey')->willReturn($spKey);
+
+        $response = new Response($settings, $this->buildResponseWithEncryptedAssertion($this->buildEncryptedNameId()));
+        $this->assertTrue($response->encrypted);
+        $response->isValid();
+        $this->assertSame('ONELOGIN_9c86c4542ab9d6fce07f2f7fd335287b9b3cdf69', $response->getNameId());
+        $this->assertSame('ONELOGIN_9c86c4542ab9d6fce07f2f7fd335287b9b3cdf69', $response->getNameId());
+        $this->assertSame(array('Value' => 'ONELOGIN_9c86c4542ab9d6fce07f2f7fd335287b9b3cdf69'), $response->getNameIdData());
+
+        // The EncryptedID of another document is decrypted as well
+        $otherNameId = '<saml:NameID xmlns:saml="' . Constants::NS_SAML . '">another-nameid</saml:NameID>';
+        $otherEncryptedId = '<saml:EncryptedID xmlns:saml="' . Constants::NS_SAML . '">' . $this->encryptForSP($otherNameId) . '</saml:EncryptedID>';
+        $other = new Response($this->_settings, $this->buildResponseWithEncryptedAssertion($otherEncryptedId));
+        $response->decryptedDocument = $other->decryptedDocument;
+        $this->assertSame('another-nameid', $response->getNameId());
+        $this->assertSame('another-nameid', $response->getNameId());
     }
 
     public function testCanGetEncryptedNameIdInEncryptedAssertion()

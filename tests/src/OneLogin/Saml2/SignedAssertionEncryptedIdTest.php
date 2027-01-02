@@ -53,15 +53,17 @@ class SignedAssertionEncryptedIdTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
-     * @param bool   $encryptedId   Put the NameID in an EncryptedID
-     * @param string $dataAlgorithm Data encryption algorithm of the EncryptedID
+     * @param bool|string $encryptedId   Put the NameID in an EncryptedID, or the saml:EncryptedID element to use
+     * @param string      $dataAlgorithm Data encryption algorithm of the EncryptedID
      *
      * @return string Base64 encoded Response
      */
     private function buildResponse($encryptedId, $dataAlgorithm = XMLSecurityKey::AES128_GCM)
     {
         $nameId = '<saml:NameID xmlns:saml="' . Constants::NS_SAML . '">' . self::NAME_ID . '</saml:NameID>';
-        if ($encryptedId) {
+        if (is_string($encryptedId)) {
+            $nameId = $encryptedId;
+        } elseif ($encryptedId) {
             $nameId = '<saml:EncryptedID xmlns:saml="' . Constants::NS_SAML . '">' . $this->encryptForSP($nameId, XMLSecurityKey::RSA_OAEP_MGF1P, null, false, $dataAlgorithm) . '</saml:EncryptedID>';
         }
 
@@ -137,5 +139,32 @@ class SignedAssertionEncryptedIdTest extends \PHPUnit\Framework\TestCase
         $response = new Response($this->getSettings(array('allowCBCEncryption' => false)), $xml);
         $this->assertFalse($response->isValid());
         $this->assertSame(ValidationError::ENCRYPTION_ALGORITHM_NOT_ALLOWED, $response->getErrorException()->getCode());
+    }
+
+    /**
+     * An EncryptedID that can not be decrypted does not make the Assertion unavailable: isValid reports it
+     * once the signature of the Assertion is validated, and getNameId each time it is called
+     *
+     * @covers OneLogin\Saml2\Response::isValid
+     * @covers OneLogin\Saml2\Response::getNameId
+     */
+    public function testSignedEncryptedAssertionWithEncryptedIdNotDecryptable()
+    {
+        $encryptedId = $this->buildEncryptedNameId(XMLSecurityKey::RSA_OAEP_MGF1P, random_bytes(32));
+
+        $response = new Response($this->getSettings(), $this->buildResponse($encryptedId));
+        $this->assertTrue($response->encrypted);
+        $this->assertFalse($response->isValid());
+        $this->assertSame(ValidationError::DECRYPTION_FAILED, $response->getErrorException()->getCode());
+        $this->assertSame('Failure decrypting Data', $response->getError());
+
+        for ($i = 0; $i < 2; $i++) {
+            try {
+                $response->getNameId();
+                $this->fail('Exception was not raised');
+            } catch (ValidationError $e) {
+                $this->assertSame(ValidationError::DECRYPTION_FAILED, $e->getCode());
+            }
+        }
     }
 }

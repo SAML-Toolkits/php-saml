@@ -92,6 +92,20 @@ class Response
     private $_responseSignatureValidated = false;
 
     /**
+     * The NameID decrypted from the EncryptedID of the assertion, kept so it is decrypted only once
+     *
+     * @var \DOMElement|null
+     */
+    private $_decryptedNameId;
+
+    /**
+     * The EncryptedData that $_decryptedNameId was decrypted from
+     *
+     * @var \DOMElement|null
+     */
+    private $_decryptedNameIdSource;
+
+    /**
      * NotOnOrAfter value of a valid SubjectConfirmationData node
      *
      * @var int
@@ -712,15 +726,20 @@ class Response
         if ($encryptedIdDataEntries->length == 1) {
             $encryptedData = $encryptedIdDataEntries->item(0);
 
-            $pem = $this->_settings->getSPkey();
+            // isValid and the NameID getters call this method: the same EncryptedData is decrypted once
+            if ($this->_decryptedNameIdSource === null || !$this->_decryptedNameIdSource->isSameNode($encryptedData)) {
+                $pem = $this->_settings->getSPkey();
 
-            if (empty($pem)) {
-                throw new Error(
-                    "No private key available, check settings",
-                    Error::PRIVATE_KEY_NOT_FOUND
-                );
+                if (empty($pem)) {
+                    throw new Error(
+                        "No private key available, check settings",
+                        Error::PRIVATE_KEY_NOT_FOUND
+                    );
+                }
+                $this->_decryptedNameId = $this->decryptNameId($encryptedData, $pem);
+                $this->_decryptedNameIdSource = $encryptedData;
             }
-            $nameId = $this->decryptNameId($encryptedData, $pem);
+            $nameId = $this->_decryptedNameId;
 
         } else {
             $entries = $this->_queryAssertion('/saml:Subject/saml:NameID');
